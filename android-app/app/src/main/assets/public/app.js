@@ -1972,21 +1972,24 @@ function renderChatsList() {
 
     const isE2EE = !bot.isBot && !bot.isGroup;
     const padlockHtml = isE2EE ? `<span style="font-size:11px; margin-left:3px;" title="End-to-End Encrypted">🔒</span>` : "";
+    const safeName = escapeHTML(bot.name);
+    const safeAvatar = safeMediaUrl(bot.avatar, "https://api.dicebear.com/7.x/adventurer/svg?seed=placeholder");
+    const safePreview = escapeHTML(bot.lastMsgText);
 
     li.innerHTML = `
       <div class="avatar-container ${statusRingClass}">
-        <img src="${bot.avatar}" alt="${bot.name}">
+        <img src="${safeAvatar}" alt="${safeName}">
         ${presenceDot}
       </div>
       <div class="card-details">
         <div class="card-row-top">
-          <span class="card-title">${bot.name} ${padlockHtml}</span>
+          <span class="card-title">${safeName} ${padlockHtml}</span>
           <span class="card-time">${formatTimeAgo(bot.lastMsgTime)}</span>
         </div>
         <div class="card-row-bottom">
-          <div class="card-preview" id="preview-${bot.id}">
+          <div class="card-preview" id="preview-${escapeHTML(bot.id)}">
             ${receiptTick}
-            <span>${bot.lastMsgText}</span>
+            <span>${safePreview}</span>
           </div>
           ${bot.unreadCount > 0 ? `<span class="card-badge">${bot.unreadCount}</span>` : ""}
         </div>
@@ -2034,12 +2037,14 @@ function renderStatusesList() {
 
     const li = document.createElement("li");
     li.className = "status-card";
+    const safeAuthorName = escapeHTML(author.name);
+    const safeAuthorAvatar = safeMediaUrl(author.avatar, "https://api.dicebear.com/7.x/adventurer/svg?seed=placeholder");
     li.innerHTML = `
       <div class="avatar-container status-ring unread">
-        <img src="${author.avatar}" alt="${author.name}">
+        <img src="${safeAuthorAvatar}" alt="${safeAuthorName}">
       </div>
       <div class="card-details">
-        <span class="card-title">${author.name}</span>
+        <span class="card-title">${safeAuthorName}</span>
         <span class="card-time">${formatTimeAgo(lastStatus.timestamp)}</span>
       </div>
     `;
@@ -2083,18 +2088,21 @@ function renderCallsList() {
       ? `<svg viewBox="0 0 24 24" width="20" height="20" class="icon"><path fill="currentColor" d="M17 10.5V7c0-.55-.45-1-1-1H4c-.55 0-1 .45-1 1v10c0 .55.45 1 1 1h12c.55 0 1-.45 1-1v-3.5l4 4v-11l-4 4z"/></svg>`
       : `<svg viewBox="0 0 24 24" width="20" height="20" class="icon"><path fill="currentColor" d="M20.01 15.38c-1.23 0-2.42-.2-3.53-.56a.977.977 0 0 0-1.01.24l-2.2 2.2a15.045 15.045 0 0 1-6.59-6.59l2.2-2.21a.96.96 0 0 0 .25-1A11.36 11.36 0 0 1 8.5 4c0-.55-.45-1-1-1H4c-.55 0-1 .45-1 1 0 9.39 7.61 17 17 17 .55 0 1-.45 1-1v-3.5c-.01-.56-.46-1.12-1-1.12z"/></svg>`;
 
+    const safePeerName = escapeHTML(peer.name);
+    const safePeerAvatar = safeMediaUrl(peer.avatar, "https://api.dicebear.com/7.x/adventurer/svg?seed=caller");
+
     li.innerHTML = `
       <div class="avatar-container">
-        <img src="${peer.avatar}" alt="${peer.name}">
+        <img src="${safePeerAvatar}" alt="${safePeerName}">
       </div>
       <div class="card-details">
-        <span class="card-title">${peer.name}</span>
+        <span class="card-title">${safePeerName}</span>
         <div class="call-icon-type">
           ${iconDirection}
           <span>&bull; ${formatTimeAgo(call.timestamp)}</span>
         </div>
       </div>
-      <button class="action-btn call-row-trigger" data-bot="${peer.id}" data-type="${call.type}">
+      <button class="action-btn call-row-trigger" data-bot="${escapeHTML(peer.id)}" data-type="${escapeHTML(call.type)}">
         ${callIcon}
       </button>
     `;
@@ -2158,23 +2166,23 @@ function renderStarredList() {
     if (msg.type === "image") {
       bubbleBody = `<div>📷 Photo attachment</div>`;
     } else if (msg.type === "doc") {
-      bubbleBody = `<div>📄 Document file: <strong>${msg.fileName}</strong></div>`;
+      bubbleBody = `<div>📄 Document file: <strong>${escapeHTML(msg.fileName || "document")}</strong></div>`;
     } else if (msg.type === "voice") {
       bubbleBody = `<div>🎤 Voice Note recording</div>`;
     } else {
-      bubbleBody = `<div>${msg.text}</div>`;
+      bubbleBody = `<div>${escapeHTML(msg.text)}</div>`;
     }
 
     li.innerHTML = `
       <div class="starred-card-header">
-        <span class="starred-sender">${senderName} &rarr; ${chatName}</span>
+        <span class="starred-sender">${escapeHTML(senderName)} &rarr; ${escapeHTML(chatName)}</span>
         <span>${formatTimeAgo(msg.timestamp)}</span>
       </div>
       <div class="starred-card-body">
         ${bubbleBody}
       </div>
       <div class="starred-card-footer">
-        <button class="action-btn unstar-bubble-trigger" data-id="${msg.id}" style="color: #ff5e57; font-weight:600; font-size:11px;">Unstar</button>
+        <button class="action-btn unstar-bubble-trigger" data-id="${escapeHTML(msg.id)}" style="color: #ff5e57; font-weight:600; font-size:11px;">Unstar</button>
       </div>
     `;
 
@@ -2193,14 +2201,33 @@ function renderStarredList() {
   });
 }
 
-// Layer 30: Client-side XSS message HTML sanitizer
+// Layer 30: Client-side XSS HTML & attribute escaping helpers
+function escapeHTML(str) {
+  if (typeof str !== "string") return "";
+  return str
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function safeMediaUrl(url, fallback = "") {
+  if (typeof url !== "string") return fallback;
+  const trimmed = url.trim();
+  if (/^https?:\/\//i.test(trimmed) || /^data:(image\/(png|jpeg|jpg|gif|webp)|audio\/[a-z0-9.+-]+|application\/[a-z0-9.+-]+|text\/plain);base64,/i.test(trimmed)) {
+    return trimmed;
+  }
+  return fallback;
+}
+
 function sanitizeMessageHTML(str) {
   if (typeof str !== "string") return "";
   // Allow resync key warning inline HTML button generated by system
   if (str.includes("resync-keys-inline-btn") && str.includes("Unable to decrypt")) {
     return str;
   }
-  return str.replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  return escapeHTML(str);
 }
 
 // Render message history viewport
@@ -2261,9 +2288,10 @@ function renderMessagesList() {
       }
       bubbleContent = `<div class="message-text">${displayText}</div>`;
     } else if (msg.type === "image") {
+      const safeImgSrc = safeMediaUrl(msg.text);
       bubbleContent = `
-        <div class="message-image-content" onclick="window.openImageLightbox('${msg.text}', '${msg.fileName || 'image.png'}')">
-          <img src="${msg.text}" alt="attachment visual">
+        <div class="message-image-content">
+          <img src="${escapeHTML(safeImgSrc)}" alt="attachment visual">
           <div class="media-download-overlay" title="View Image">
             <svg viewBox="0 0 24 24" width="26" height="26" class="icon-white"><path fill="currentColor" d="M15.5 14h-.79l-.28-.27C15.41 12.59 16 11.11 16 9.5 16 5.91 13.09 3 9.5 3S3 5.91 3 9.5 5.91 16 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg>
           </div>
@@ -2271,14 +2299,16 @@ function renderMessagesList() {
       `;
     } else if (msg.type === "doc") {
       const sizeStr = formatBytes(msg.size || 1024);
+      const safeDocHref = safeMediaUrl(msg.text, "#");
+      const safeDocName = escapeHTML(msg.fileName || "document");
       bubbleContent = `
-        <a href="${msg.text}" download="${msg.fileName}" class="message-doc-link">
+        <a href="${escapeHTML(safeDocHref)}" download="${safeDocName}" class="message-doc-link">
           <div class="message-doc-content">
             <span class="doc-icon">
               <svg viewBox="0 0 24 24" width="28" height="28"><path fill="currentColor" d="M14 2H6c-1.1 0-1.99.9-1.99 2L4 20c0 1.1.89 2 1.99 2H18c1.1 0 2-.9 2-2V8l-6-6zm2 16H8v-2h8v2zm0-4H8v-2h8v2zm-3-5V3.5L18.5 9H13z"/></svg>
             </span>
             <div class="doc-meta">
-              <span class="doc-name">${msg.fileName}</span>
+              <span class="doc-name">${safeDocName}</span>
               <span class="doc-size">${sizeStr}</span>
             </div>
             <span class="doc-download-arrow" title="Download Document">
@@ -2295,7 +2325,7 @@ function renderMessagesList() {
               <svg viewBox="0 0 24 24" width="32" height="32"><path fill="currentColor" d="M12 2C8.13 2 5 5.13 5 9c0 5.25 7 13 7 13s7-7.75 7-13c0-3.87-3.13-7-7-7zm0 9.5c-1.38 0-2.5-1.12-2.5-2.5s1.12-2.5 2.5-2.5 2.5 1.12 2.5 2.5-1.12 2.5-2.5 2.5z"/></svg>
             </span>
             <span>Shared Location</span>
-            <strong>${msg.text}</strong>
+            <strong>${escapeHTML(msg.text)}</strong>
           </div>
         </div>
       `;
@@ -2342,7 +2372,7 @@ function renderMessagesList() {
 
     const senderObj = state.bots.find(b => b.id === msg.sender);
     const senderNameHeader = (senderObj && state.bots.find(b => b.id === state.activeChatId)?.isGroup && msg.sender !== state.userProfile.userId)
-      ? `<span style="font-size: 11px; font-weight:600; color:var(--wa-green); margin-bottom:4px; display:block;">${senderObj.name}</span>`
+      ? `<span style="font-size: 11px; font-weight:600; color:var(--wa-green); margin-bottom:4px; display:block;">${escapeHTML(senderObj.name)}</span>`
       : "";
 
     const isStarred = state.starredMessages[msg.id];
@@ -2415,6 +2445,12 @@ function renderMessagesList() {
 
     if (msg.type === "voice") {
       wrapper.querySelector(`#voice-play-${msg.id}`).addEventListener("click", () => playVoiceNoteBubble(msg.id));
+    }
+    if (msg.type === "image") {
+      const imgContent = wrapper.querySelector(".message-image-content");
+      if (imgContent) {
+        imgContent.addEventListener("click", () => window.openImageLightbox(safeMediaUrl(msg.text), msg.fileName || "image.png"));
+      }
     }
   });
 
@@ -2503,7 +2539,7 @@ function openChatWithContact(botId) {
     bot.unreadCount = 0;
     updateGlobalUnreadBadge();
 
-    document.getElementById("chat-header-name").innerHTML = `${bot.name} <span class="e2ee-padlock" id="chat-header-padlock" title="End-to-End Encrypted" style="display:none; font-size:12px; margin-left:4px;">🔒</span>`;
+    document.getElementById("chat-header-name").innerHTML = `${escapeHTML(bot.name)} <span class="e2ee-padlock" id="chat-header-padlock" title="End-to-End Encrypted" style="display:none; font-size:12px; margin-left:4px;">🔒</span>`;
     document.getElementById("chat-header-avatar").src = bot.avatar;
     document.getElementById("chat-header-status").textContent = bot.status;
   }
@@ -3162,16 +3198,20 @@ function renderStatusSlide() {
   });
 
   if (current.type === "text") {
+    const safeBg = /^(#[0-9a-fA-F]{3,8}|linear-gradient\([0-9a-zA-Z#%,.\s-]+\))$/.test((current.background || "").trim())
+      ? current.background.trim()
+      : "#7158e2";
     contentEl.innerHTML = `
-      <div class="status-text-slide" style="background: ${current.background || '#7158e2'}; padding: 40px; border-radius: 12px; width: 100%; height: 100%; display: flex; align-items: center; justify-content: center;">
-        ${current.text}
+      <div class="status-text-slide" style="background: ${safeBg}; padding: 40px; border-radius: 12px; width: 100%; height: 100%; display: flex; align-items: center; justify-content: center;">
+        ${escapeHTML(current.text)}
       </div>
     `;
   } else {
+    const safeStatusImg = safeMediaUrl(current.image);
     contentEl.innerHTML = `
       <div style="display:flex; flex-direction:column; align-items:center; gap: 12px;">
-        <img src="${current.image}" alt="Status slide visual" class="status-img-slide">
-        ${current.text ? `<p style="text-align:center; font-size:16px;">${current.text}</p>` : ''}
+        <img src="${escapeHTML(safeStatusImg)}" alt="Status slide visual" class="status-img-slide">
+        ${current.text ? `<p style="text-align:center; font-size:16px;">${escapeHTML(current.text)}</p>` : ''}
       </div>
     `;
   }
@@ -3381,7 +3421,7 @@ function openDetailDrawer() {
     imageMsgs.slice(-6).forEach(m => {
       const img = document.createElement("div");
       img.className = "shared-media-item";
-      img.innerHTML = `<img src="${m.text}" alt="Shared resource preview">`;
+      img.innerHTML = `<img src="${escapeHTML(safeMediaUrl(m.text))}" alt="Shared resource preview">`;
       mediaGrid.appendChild(img);
     });
   } else {
@@ -3441,12 +3481,14 @@ function escapeRegExp(string) {
 }
 
 window.openImageLightbox = function(src, fileName) {
+  const safeSrc = safeMediaUrl(src);
+  if (!safeSrc) return;
   const lightbox = document.getElementById("image-lightbox");
   const img = document.getElementById("lightbox-image");
   const downloadBtn = document.getElementById("lightbox-download-btn");
 
-  img.src = src;
-  downloadBtn.href = src;
+  img.src = safeSrc;
+  downloadBtn.href = safeSrc;
   downloadBtn.download = fileName || "image.png";
   lightbox.style.display = "flex";
 };
@@ -3499,10 +3541,10 @@ function openGroupModal() {
       li.style.listStyle = "none";
       
       li.innerHTML = `
-        <input type="checkbox" class="group-member-checkbox" value="${user.id}" id="chk-${user.id}" style="width:18px; height:18px; cursor:pointer;">
-        <label for="chk-${user.id}" style="display:flex; align-items:center; gap:10px; flex:1; cursor:pointer;">
-          <img src="${user.avatar}" style="width:32px; height:32px; border-radius:50%;">
-          <span style="font-weight:500; color:var(--text-primary);">${user.name}</span>
+        <input type="checkbox" class="group-member-checkbox" value="${escapeHTML(user.id)}" id="chk-${escapeHTML(user.id)}" style="width:18px; height:18px; cursor:pointer;">
+        <label for="chk-${escapeHTML(user.id)}" style="display:flex; align-items:center; gap:10px; flex:1; cursor:pointer;">
+          <img src="${escapeHTML(safeMediaUrl(user.avatar))}" style="width:32px; height:32px; border-radius:50%;">
+          <span style="font-weight:500; color:var(--text-primary);">${escapeHTML(user.name)}</span>
         </label>
       `;
       list.appendChild(li);
