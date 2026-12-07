@@ -85,7 +85,6 @@ async function checkAndInitFirebase() {
     }
   } catch (err) {
     console.warn("Failed to load Firebase configuration. Falling back to local terminal OTP simulation.", err);
-    alert("Firebase Init Error: " + err.message);
   }
 }
 
@@ -170,6 +169,16 @@ const EMOJIS = {
 let audioCtx = null;
 let currentSelectedSeed = "Felix";
 
+function safeParseStorage(key, fallback) {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : fallback;
+  } catch (err) {
+    console.warn(`Corrupted localStorage entry for ${key}, resetting:`, err);
+    return fallback;
+  }
+}
+
 // ==========================================
 // INITIALIZATION
 // ==========================================
@@ -183,18 +192,16 @@ document.addEventListener("DOMContentLoaded", () => {
   checkAndInitFirebase();
 
   // Load Starred and Wallpapers collections from LocalStorage
-  state.starredMessages = JSON.parse(localStorage.getItem("wa_clone_starred") || "{}");
-  state.customWallpapers = JSON.parse(localStorage.getItem("wa_clone_wallpapers") || "{}");
+  state.starredMessages = safeParseStorage("wa_clone_starred", {});
+  state.customWallpapers = safeParseStorage("wa_clone_wallpapers", {});
   
-  const savedPrivacy = localStorage.getItem("wa_clone_privacy");
-  if (savedPrivacy) {
-    try {
-      state.privacy = JSON.parse(savedPrivacy);
-    } catch(e){}
+  const savedPrivacy = safeParseStorage("wa_clone_privacy", null);
+  if (savedPrivacy && typeof savedPrivacy === "object") {
+    state.privacy = savedPrivacy;
   }
   
   // Load offline outbox queue
-  state.outboxQueue = JSON.parse(localStorage.getItem("wa_clone_outbox") || "[]");
+  state.outboxQueue = safeParseStorage("wa_clone_outbox", []);
 
   // Wait for socket connection before attempting auto-login
   if (socket.connected) {
@@ -1038,7 +1045,6 @@ function bindDOMEvents() {
         } catch (err) {
           console.error("Firebase Auth failed:", err);
           showToast(err.message || "Failed to send SMS via Firebase.");
-          alert("Firebase Error: " + err.message);
         }
       } else {
         // Local simulated fallback
@@ -1067,11 +1073,10 @@ function bindDOMEvents() {
         .catch(err => {
           console.error(err);
           showToast("Error connecting to OTP dispatch server.");
-          alert("Simulated Error: " + err.message);
         });
       }
     } catch (e) {
-      alert("Next Button Error: " + e.message);
+      showToast("Failed to process phone verification.");
       console.error(e);
     }
   });
@@ -1152,7 +1157,6 @@ function bindDOMEvents() {
         } catch (err) {
           console.error("Firebase code verification failed:", err);
           showToast("Invalid OTP Code");
-          alert("Firebase Verify Error: " + err.message);
         }
       } else {
         // Local simulated fallback check
@@ -1166,17 +1170,16 @@ function bindDOMEvents() {
           if (data.success) {
             handleVerificationSuccess();
           } else {
-            showToast("Invalid OTP Code");
+            showToast(data.error || "Invalid OTP Code");
           }
         })
         .catch(err => {
           console.error(err);
           showToast("Error connecting to verification server.");
-          alert("Simulated Verify Error: " + err.message);
         });
       }
     } catch (e) {
-      alert("Verify Button Error: " + e.message);
+      showToast("Failed to verify OTP code.");
       console.error(e);
     }
   });
@@ -1505,12 +1508,18 @@ function bindDOMEvents() {
   document.getElementById("image-file-input").addEventListener("change", (e) => {
     const file = e.target.files[0];
     if (file) {
+      if (file.size > 15 * 1024 * 1024) {
+        showToast("Image exceeds maximum upload size (15MB).");
+        e.target.value = "";
+        return;
+      }
       const reader = new FileReader();
       reader.onload = (evt) => {
-        sendAttachmentMessage("image", evt.target.result, file.name);
+        sendAttachmentMessage("image", evt.target.result, file.name, file.size);
       };
       reader.readAsDataURL(file);
     }
+    e.target.value = "";
   });
 
   // Doc upload
@@ -1522,12 +1531,18 @@ function bindDOMEvents() {
   document.getElementById("doc-file-input").addEventListener("change", (e) => {
     const file = e.target.files[0];
     if (file) {
+      if (file.size > 15 * 1024 * 1024) {
+        showToast("File exceeds maximum upload size (15MB).");
+        e.target.value = "";
+        return;
+      }
       const reader = new FileReader();
       reader.onload = (evt) => {
         sendAttachmentMessage("doc", evt.target.result, file.name, file.size);
       };
       reader.readAsDataURL(file);
     }
+    e.target.value = "";
   });
 
   // Location attach
@@ -1691,6 +1706,11 @@ function bindDOMEvents() {
   document.getElementById("status-modal-file-input").addEventListener("change", (e) => {
     const file = e.target.files[0];
     if (file) {
+      if (file.size > 10 * 1024 * 1024) {
+        showToast("Status image exceeds maximum size (10MB).");
+        e.target.value = "";
+        return;
+      }
       const reader = new FileReader();
       reader.onload = (evt) => {
         const previewImg = document.getElementById("status-image-preview-img");
