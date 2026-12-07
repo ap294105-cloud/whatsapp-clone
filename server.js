@@ -238,10 +238,13 @@ app.post("/api/reset", (req, res) => {
 // API Endpoint to get user profile by phone
 app.get("/api/profile", (req, res) => {
   const { phone } = req.query;
-  if (!phone) return res.status(400).json({ success: false, error: "Phone number required" });
-  
+  if (typeof phone !== "string" || !phone.trim()) {
+    return res.status(400).json({ success: false, error: "Phone number required" });
+  }
+
+  const normalizedPhone = phone.trim();
   const users = readJSON(USERS_FILE);
-  const user = users.find(u => u.phone === phone);
+  const user = users.find(u => u.phone === normalizedPhone);
   if (user) {
     res.json({ success: true, exists: true, profile: user });
   } else {
@@ -251,26 +254,37 @@ app.get("/api/profile", (req, res) => {
 
 // API Endpoint to create/update user profile (Sanitized - Layer 6 & 23)
 app.post("/api/profile", (req, res) => {
-  let { phone, name, avatar, bio, userId } = req.body;
-  if (!phone || !name) return res.status(400).json({ success: false, error: "Phone and Name are required" });
-  
-  phone = sanitizeHTMLInput(phone);
-  name = sanitizeHTMLInput(name);
-  avatar = sanitizeHTMLInput(avatar);
-  bio = sanitizeHTMLInput(bio);
-  userId = sanitizeHTMLInput(userId);
-  
+  const body = req.body || {};
+  let { phone, name, avatar, bio, userId } = body;
+  if (typeof phone !== "string" || typeof name !== "string" || phone.trim().length < 6 || phone.trim().length > 24 || !name.trim() || name.trim().length > 50) {
+    return res.status(400).json({ success: false, error: "Valid Phone and Name are required" });
+  }
+
+  phone = sanitizeHTMLInput(phone.trim());
+  name = sanitizeHTMLInput(name.trim());
+  avatar = typeof avatar === "string" ? sanitizeHTMLInput(avatar.trim()) : "";
+  bio = typeof bio === "string" ? sanitizeHTMLInput(bio.trim().slice(0, 200)) : "";
+  userId = typeof userId === "string" ? sanitizeHTMLInput(userId.trim().slice(0, 50)) : "";
+
   const users = readJSON(USERS_FILE);
   const existingIdx = users.findIndex(u => u.phone === phone);
-  
-  const profile = { phone, name, avatar, bio, userId };
-  
+  const existing = existingIdx >= 0 ? users[existingIdx] : null;
+
+  const profile = {
+    phone,
+    name,
+    avatar,
+    bio,
+    userId: existing && existing.userId ? existing.userId : userId,
+    ...(existing && existing.privacy ? { privacy: existing.privacy } : {})
+  };
+
   if (existingIdx >= 0) {
     users[existingIdx] = profile;
   } else {
     users.push(profile);
   }
-  
+
   writeJSON(USERS_FILE, users);
   res.json({ success: true, profile });
 });
@@ -945,13 +959,15 @@ io.on("connection", (socket) => {
 
 // API Endpoint to send Twilio invitation message to unregistered contacts
 app.post("/api/invite-contact", async (req, res) => {
-  let { phoneNumber } = req.body;
-  if (!phoneNumber) {
-    return res.status(400).json({ success: false, error: "Phone number is required." });
+  const body = req.body || {};
+  let { phoneNumber } = body;
+  if (typeof phoneNumber !== "string" || phoneNumber.trim().length < 6 || phoneNumber.trim().length > 24) {
+    return res.status(400).json({ success: false, error: "Valid phone number is required." });
   }
 
-  phoneNumber = sanitizeHTMLInput(phoneNumber);
-  const inviteMsg = `Join my secure chat room on the WhatsApp Clone! Visit: http://localhost:3000`;
+  phoneNumber = sanitizeHTMLInput(phoneNumber.trim());
+  const appUrl = process.env.APP_URL || `http://localhost:${PORT}`;
+  const inviteMsg = `Join my secure chat room on the WhatsApp Clone! Visit: ${appUrl}`;
 
   if (twilioClient && process.env.TWILIO_PHONE_NUMBER) {
     try {
