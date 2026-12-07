@@ -177,7 +177,9 @@ function isPlainObject(val) {
 function readJSON(file, defaultData = []) {
   try {
     if (fs.existsSync(file)) {
-      return JSON.parse(fs.readFileSync(file, "utf8"));
+      const raw = fs.readFileSync(file, "utf8").trim();
+      if (!raw) return defaultData;
+      return JSON.parse(raw);
     }
   } catch (err) {
     console.error(`Error reading ${file}:`, err);
@@ -185,17 +187,19 @@ function readJSON(file, defaultData = []) {
   return defaultData;
 }
 
-// Layer 18: Atomic Database file writing (write to temp file, then rename atomically)
+// Layer 18: Atomic Database file writing (write to unique temp file, then rename atomically)
 function writeJSON(file, data) {
-  const tempPath = `${file}.tmp`;
+  const tempPath = `${file}.${process.pid}.${Date.now()}.${crypto.randomBytes(4).toString("hex")}.tmp`;
   try {
     fs.writeFileSync(tempPath, JSON.stringify(data, null, 2), "utf8");
     fs.renameSync(tempPath, file);
+    return true;
   } catch (err) {
     console.error(`Error atomically writing ${file}:`, err);
     if (fs.existsSync(tempPath)) {
       try { fs.unlinkSync(tempPath); } catch (_) {}
     }
+    return false;
   }
 }
 
@@ -256,9 +260,17 @@ function generateBotResponse(botId, messageText) {
 
 // API Endpoint to Reset DB with admin key verification (Layer 22)
 app.post("/api/reset", (req, res) => {
-  const token = req.headers["x-admin-reset-token"] || req.query.token;
-  const secureToken = process.env.ADMIN_RESET_TOKEN || "AppSecretAdminResetKey2026";
-  if (!token || token !== secureToken) {
+  const secureToken = process.env.ADMIN_RESET_TOKEN;
+  if (!secureToken) {
+    return res.status(503).json({ success: false, error: "Server reset is disabled (ADMIN_RESET_TOKEN not configured)." });
+  }
+  const token = req.headers["x-admin-reset-token"];
+  if (typeof token !== "string" || !token) {
+    return res.status(403).json({ success: false, error: "Access Denied. Invalid admin token." });
+  }
+  const tokenBuf = Buffer.from(token);
+  const expectedBuf = Buffer.from(secureToken);
+  if (tokenBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(tokenBuf, expectedBuf)) {
     return res.status(403).json({ success: false, error: "Access Denied. Invalid admin token." });
   }
 
@@ -268,6 +280,8 @@ app.post("/api/reset", (req, res) => {
   writeJSON(USERS_FILE, []);
   writeJSON(GROUPS_FILE, []);
   writeJSON(KEYS_FILE, {});
+  userKeys = {};
+  activeOTPs = {};
   res.json({ success: true, message: "Server database reset." });
 });
 
