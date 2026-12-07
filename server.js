@@ -480,8 +480,12 @@ io.on("connection", (socket) => {
   // Share user's public crypto key
   socket.on("share-public-key", (payload) => {
     if (!isPlainObject(payload)) return;
+    const senderClient = connectedClients[socket.id];
     const { userId, publicKey } = payload;
-    if (!userId || typeof userId !== "string" || !isPlainObject(publicKey)) return;
+    if (!senderClient || senderClient.userId !== userId) return;
+    if (!isPlainObject(publicKey) || publicKey.kty !== "RSA" || typeof publicKey.n !== "string" || typeof publicKey.e !== "string") {
+      return;
+    }
     userKeys[userId] = publicKey;
     writeJSON(KEYS_FILE, userKeys);
     socket.broadcast.emit("public-key-update", { userId, publicKey });
@@ -691,17 +695,31 @@ io.on("connection", (socket) => {
   // Delete message action
   socket.on("delete-message", (payload) => {
     if (!isPlainObject(payload)) return;
-    const { msgId, userId, target } = payload;
-    if (typeof msgId !== "string" || typeof target !== "string") return;
+    const senderClient = connectedClients[socket.id];
+    if (!senderClient) return;
+    const { msgId, target } = payload;
+    if (typeof msgId !== "string" || (target !== "everyone" && target !== "me")) return;
+
     const allMsgs = readJSON(MESSAGES_FILE);
     const msgIdx = allMsgs.findIndex(m => m.id === msgId);
     if (msgIdx === -1) return;
 
     const msg = allMsgs[msgIdx];
+    const groups = readJSON(GROUPS_FILE);
+    const msgGroup = groups.find(g => g.id === msg.chatId);
+    const isParticipant = msg.sender === senderClient.userId ||
+      msg.chatId === senderClient.userId ||
+      (msgGroup && msgGroup.members.includes(senderClient.userId));
+    if (!isParticipant) return;
 
     if (target === "everyone") {
+      if (msg.sender !== senderClient.userId) {
+        socket.emit("delete-failed", { error: "You can only delete your own messages for everyone." });
+        return;
+      }
+
       // Check 1-hour deletion limit constraint
-      const ageMs = Date.now() - msg.timestamp;
+      const ageMs = Date.now() - Number(msg.timestamp || 0);
       if (ageMs > 3600000) {
         socket.emit("delete-failed", { error: "Messages older than 1 hour cannot be deleted for everyone." });
         return;
@@ -710,15 +728,18 @@ io.on("connection", (socket) => {
       msg.text = "🚫 This message was deleted";
       msg.type = "deleted";
       msg.isDeletedForEveryone = true;
+      delete msg.encryptedKey;
+      delete msg.senderEncryptedKey;
+      delete msg.iv;
+      delete msg.fileName;
       writeJSON(MESSAGES_FILE, allMsgs);
 
-      // Broadcast to everyone
       io.emit("message-deleted-broadcast", { msgId, target: "everyone" });
     } else {
-      // Delete for Me
-      if (!msg.deletedBy) msg.deletedBy = [];
-      if (!msg.deletedBy.includes(userId)) {
-        msg.deletedBy.push(userId);
+      // Delete for Me using authenticated socket userId
+      if (!Array.isArray(msg.deletedBy)) msg.deletedBy = [];
+      if (!msg.deletedBy.includes(senderClient.userId)) {
+        msg.deletedBy.push(senderClient.userId);
       }
       writeJSON(MESSAGES_FILE, allMsgs);
       socket.emit("message-deleted-broadcast", { msgId, target: "me" });
