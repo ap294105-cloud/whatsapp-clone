@@ -43,21 +43,34 @@ npm install
 ```
 
 ### 2. Environment Setup
-Create a `.env` file in the root directory and configure your credentials:
-```env
-PORT=3000
-TWILIO_ACCOUNT_SID=your_twilio_sid
-TWILIO_AUTH_TOKEN=your_twilio_token
-TWILIO_PHONE_NUMBER=your_twilio_number
+Copy `.env.example` to `.env` in the root directory and configure your environment variables:
+```bash
+cp .env.example .env
 ```
-*Note: If Twilio is not configured, the system automatically falls back to local terminal code simulation.*
+Key variables:
+- `PORT`, `NODE_ENV`, `APP_URL`: HTTP/Socket.io server port and public base URL used in SMS invite links.
+- `ALLOWED_ORIGINS`: Comma-separated origins allowed by CORS and Helmet CSP `connect-src` (for example, your Vercel frontend domain).
+- `ADMIN_RESET_TOKEN`: Secret token required in the `X-Admin-Reset-Token` header for `POST /api/reset` (reset is disabled with HTTP 503 if unset).
+- `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_PHONE_NUMBER`: Optional SMS OTP and contact invite credentials. *If omitted, OTP codes and invites are logged to the server terminal.*
+- `FIREBASE_*`: Optional Firebase Phone Auth configuration exposed via `GET /api/firebase-config`.
 
-### 3. Running the Server
+### 3. Running & Testing the Server
 Start the backend server:
 ```bash
 npm start
 ```
 The client interface will be available at [http://localhost:3000](http://localhost:3000).
+
+Run the automated unit and REST API integration test suite:
+```bash
+npm test
+```
+
+### 4. Split Frontend / Remote Backend Deployment (Vercel + Node Host)
+The repository includes `vercel.json` to serve the static client (`public/`) on Vercel:
+1. Deploy the Node/Socket.io backend (`server.js`) to a persistent Node host (e.g., Render, Railway, or Fly.io) and add your Vercel URL to `ALLOWED_ORIGINS`.
+2. Deploy the static frontend to Vercel using `vercel.json`.
+3. In the app, open **Settings → Connection Settings → Server Connection URL** and enter your backend URL (`https://your-backend.example.com`). Both Socket.io and all `/api/*` requests will route to that backend automatically.
 
 ---
 
