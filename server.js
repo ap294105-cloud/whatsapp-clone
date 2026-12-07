@@ -4,6 +4,7 @@ const http = require("http");
 const socketIo = require("socket.io");
 const path = require("path");
 const fs = require("fs");
+const crypto = require("crypto");
 const twilio = require("twilio");
 
 // Initialize Twilio client conditionally if credentials exist
@@ -291,18 +292,31 @@ app.get("/api/firebase-config", (req, res) => {
   }
 });
 
+const MAX_OTP_ATTEMPTS = 5;
+
+function pruneExpiredOTPs(now = Date.now()) {
+  for (const [phone, entry] of Object.entries(activeOTPs)) {
+    if (!entry || now > entry.expiry) {
+      delete activeOTPs[phone];
+    }
+  }
+}
+
 // API Endpoint to Generate and Send OTP via Twilio
 app.post("/api/send-otp", async (req, res) => {
-  const { phoneNumber } = req.body;
-  if (!phoneNumber) {
-    return res.status(400).json({ success: false, error: "Phone number is required." });
+  const { phoneNumber } = req.body || {};
+  if (typeof phoneNumber !== "string" || phoneNumber.trim().length < 6 || phoneNumber.trim().length > 24) {
+    return res.status(400).json({ success: false, error: "Valid phone number is required." });
   }
+  const normalizedPhone = phoneNumber.trim();
+  pruneExpiredOTPs();
 
-  // Generate 6-digit random code
-  const code = Math.floor(100000 + Math.random() * 900000).toString();
-  activeOTPs[phoneNumber] = {
+  // Generate 6-digit cryptographically random code
+  const code = crypto.randomInt(100000, 1000000).toString();
+  activeOTPs[normalizedPhone] = {
     code: code,
-    expiry: Date.now() + 5 * 60 * 1000 // 5 minutes validity
+    expiry: Date.now() + 5 * 60 * 1000, // 5 minutes validity
+    attempts: 0
   };
 
   if (twilioClient && process.env.TWILIO_PHONE_NUMBER) {
@@ -310,43 +324,54 @@ app.post("/api/send-otp", async (req, res) => {
       await twilioClient.messages.create({
         body: `Your WhatsApp Web Clone verification code is: ${code}`,
         from: process.env.TWILIO_PHONE_NUMBER,
-        to: phoneNumber
+        to: normalizedPhone
       });
-      console.log(`[SMS Success] OTP code sent successfully to ${phoneNumber}`);
+      console.log(`[SMS Success] OTP code sent successfully to ${normalizedPhone}`);
       res.json({ success: true });
     } catch (err) {
-      console.error(`[SMS Error] Failed to dispatch SMS via Twilio to ${phoneNumber}:`, err);
-      console.warn(`\n----------------------------------------\n[DEMO CODE NOTICE] Twilio dispatch failed!\nOTP verification code generated for ${phoneNumber}: ${code}\n----------------------------------------\n`);
+      console.error(`[SMS Error] Failed to dispatch SMS via Twilio to ${normalizedPhone}:`, err);
+      console.warn(`\n----------------------------------------\n[DEMO CODE NOTICE] Twilio dispatch failed!\nOTP verification code generated for ${normalizedPhone}: ${code}\n----------------------------------------\n`);
       res.status(500).json({ success: false, error: "Twilio dispatch failed. Code was printed to server terminal." });
     }
   } else {
     // Print to terminal for local simulation in case Twilio is not yet configured
-    console.warn(`\n----------------------------------------\n[DEMO CODE NOTICE] Twilio not configured!\nOTP verification code generated for ${phoneNumber}: ${code}\n----------------------------------------\n`);
+    console.warn(`\n----------------------------------------\n[DEMO CODE NOTICE] Twilio not configured!\nOTP verification code generated for ${normalizedPhone}: ${code}\n----------------------------------------\n`);
     res.status(500).json({ success: false, error: "Twilio credentials are not configured on the server. Code was printed to server terminal." });
   }
 });
 
 // API Endpoint to Verify OTP Code
 app.post("/api/verify-otp", (req, res) => {
-  const { phoneNumber, code } = req.body;
-  if (!phoneNumber || !code) {
+  const { phoneNumber, code } = req.body || {};
+  if (typeof phoneNumber !== "string" || typeof code !== "string" || !phoneNumber.trim() || !code.trim()) {
     return res.status(400).json({ success: false, error: "Phone number and verification code are required." });
   }
 
-  const record = activeOTPs[phoneNumber];
+  const normalizedPhone = phoneNumber.trim();
+  const normalizedCode = code.trim();
+  const record = activeOTPs[normalizedPhone];
   if (!record) {
     return res.status(400).json({ success: false, error: "No OTP request found for this phone number." });
   }
 
   if (Date.now() > record.expiry) {
-    delete activeOTPs[phoneNumber];
+    delete activeOTPs[normalizedPhone];
     return res.status(400).json({ success: false, error: "Verification code has expired." });
   }
 
-  if (record.code === code) {
-    delete activeOTPs[phoneNumber];
+  const codeBuf = Buffer.from(normalizedCode);
+  const expectedBuf = Buffer.from(record.code);
+  const isMatch = codeBuf.length === expectedBuf.length && crypto.timingSafeEqual(codeBuf, expectedBuf);
+
+  if (isMatch) {
+    delete activeOTPs[normalizedPhone];
     res.json({ success: true });
   } else {
+    record.attempts = (record.attempts || 0) + 1;
+    if (record.attempts >= MAX_OTP_ATTEMPTS) {
+      delete activeOTPs[normalizedPhone];
+      return res.status(429).json({ success: false, error: "Too many failed attempts. Please request a new code." });
+    }
     res.status(400).json({ success: false, error: "Incorrect verification code." });
   }
 });
@@ -403,8 +428,10 @@ io.use((socket, next) => {
   }
   
   socket.on("disconnect", () => {
-    if (ipConnections[ip] > 0) {
+    if (ipConnections[ip] > 1) {
       ipConnections[ip]--;
+    } else {
+      delete ipConnections[ip];
     }
   });
   
