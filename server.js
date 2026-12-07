@@ -132,6 +132,10 @@ function sanitizeHTMLInput(str) {
   return str.replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
+function isPlainObject(val) {
+  return Boolean(val) && typeof val === "object" && !Array.isArray(val);
+}
+
 // Helper to read database JSON files
 function readJSON(file, defaultData = []) {
   try {
@@ -412,7 +416,9 @@ io.on("connection", (socket) => {
   let lastTypingTime = 0;
 
   // User join (with Layer 13 connection limit & Layer 16 Sanitization)
-  socket.on("user-join", ({ username, avatar, bio, userId, privacy }) => {
+  socket.on("user-join", (payload) => {
+    if (!isPlainObject(payload)) return;
+    const { username, avatar, bio, userId, privacy } = payload;
     if (!userId || typeof userId !== "string" || userId.length > 50) return;
     if (!username || typeof username !== "string" || username.length > 50) return;
     
@@ -472,14 +478,20 @@ io.on("connection", (socket) => {
   });
 
   // Share user's public crypto key
-  socket.on("share-public-key", ({ userId, publicKey }) => {
+  socket.on("share-public-key", (payload) => {
+    if (!isPlainObject(payload)) return;
+    const { userId, publicKey } = payload;
+    if (!userId || typeof userId !== "string" || !isPlainObject(publicKey)) return;
     userKeys[userId] = publicKey;
     writeJSON(KEYS_FILE, userKeys);
     socket.broadcast.emit("public-key-update", { userId, publicKey });
   });
 
   // Toggle online status presence visibility
-  socket.on("presence-privacy-toggle", ({ enabled }) => {
+  socket.on("presence-privacy-toggle", (payload) => {
+    if (!isPlainObject(payload)) return;
+    const { enabled } = payload;
+    if (typeof enabled !== "boolean") return;
     if (connectedClients[socket.id]) {
       connectedClients[socket.id].sharePresence = enabled;
       broadcastRosterUpdate();
@@ -488,6 +500,7 @@ io.on("connection", (socket) => {
 
   // Handle privacy settings update
   socket.on("privacy-update", (privacyObj) => {
+    if (!isPlainObject(privacyObj)) return;
     if (connectedClients[socket.id]) {
       connectedClients[socket.id].privacy = privacyObj;
       connectedClients[socket.id].sharePresence = privacyObj.lastSeen !== "nobody";
@@ -609,16 +622,25 @@ io.on("connection", (socket) => {
   });
 
   // Pin message action
-  socket.on("pin-message", ({ chatId, msgId, text }) => {
-    io.emit("message-pinned-broadcast", { chatId, msgId, text });
+  socket.on("pin-message", (payload) => {
+    if (!isPlainObject(payload)) return;
+    const { chatId, msgId, text } = payload;
+    if (typeof chatId !== "string" || typeof msgId !== "string") return;
+    io.emit("message-pinned-broadcast", { chatId, msgId, text: typeof text === "string" ? text : "" });
   });
 
-  socket.on("unpin-message", ({ chatId }) => {
+  socket.on("unpin-message", (payload) => {
+    if (!isPlainObject(payload)) return;
+    const { chatId } = payload;
+    if (typeof chatId !== "string") return;
     io.emit("message-unpinned-broadcast", { chatId });
   });
 
   // Delete message action
-  socket.on("delete-message", ({ msgId, userId, target }) => {
+  socket.on("delete-message", (payload) => {
+    if (!isPlainObject(payload)) return;
+    const { msgId, userId, target } = payload;
+    if (typeof msgId !== "string" || typeof target !== "string") return;
     const allMsgs = readJSON(MESSAGES_FILE);
     const msgIdx = allMsgs.findIndex(m => m.id === msgId);
     if (msgIdx === -1) return;
@@ -652,7 +674,9 @@ io.on("connection", (socket) => {
   });
 
   // Create Group Chat channel (Layer 14 & 16)
-  socket.on("create-group", ({ groupName, members }) => {
+  socket.on("create-group", (payload) => {
+    if (!isPlainObject(payload)) return;
+    const { groupName, members } = payload;
     if (!groupName || typeof groupName !== "string" || groupName.length > 50) return;
     if (!Array.isArray(members) || members.length === 0 || members.length > 100) return;
 
@@ -680,7 +704,10 @@ io.on("connection", (socket) => {
   });
 
   // User Keyboard typing presence broadcasts (Layer 17: flood check)
-  socket.on("typing-state", ({ recipientId, typing }) => {
+  socket.on("typing-state", (payload) => {
+    if (!isPlainObject(payload)) return;
+    const { recipientId, typing } = payload;
+    if (typeof recipientId !== "string") return;
     const now = Date.now();
     if (now - lastTypingTime < 100) return; // 100ms debounce rate limit
     lastTypingTime = now;
@@ -719,7 +746,10 @@ io.on("connection", (socket) => {
   });
 
   // P2P WebRTC Signalling Channels
-  socket.on("call-dial", ({ recipientId, callType }) => {
+  socket.on("call-dial", (payload) => {
+    if (!isPlainObject(payload)) return;
+    const { recipientId, callType } = payload;
+    if (typeof recipientId !== "string") return;
     const caller = connectedClients[socket.id];
     if (!caller) return;
 
@@ -741,14 +771,20 @@ io.on("connection", (socket) => {
     }
   });
 
-  socket.on("call-hangup", ({ recipientId }) => {
+  socket.on("call-hangup", (payload) => {
+    if (!isPlainObject(payload)) return;
+    const { recipientId } = payload;
+    if (typeof recipientId !== "string") return;
     const recipient = Object.values(connectedClients).find(c => c.userId === recipientId);
     if (recipient) {
       io.to(recipient.socketId).emit("call-hangup-alert");
     }
   });
 
-  socket.on("call-accept", ({ callerId }) => {
+  socket.on("call-accept", (payload) => {
+    if (!isPlainObject(payload)) return;
+    const { callerId } = payload;
+    if (typeof callerId !== "string") return;
     const caller = Object.values(connectedClients).find(c => c.userId === callerId);
     if (caller) {
       io.to(caller.socketId).emit("call-connection-established");
@@ -756,7 +792,10 @@ io.on("connection", (socket) => {
   });
 
   // WebRTC SDP Signalling Handlers
-  socket.on("webrtc-offer", ({ offer, recipientId }) => {
+  socket.on("webrtc-offer", (payload) => {
+    if (!isPlainObject(payload)) return;
+    const { offer, recipientId } = payload;
+    if (!offer || typeof recipientId !== "string") return;
     const sender = connectedClients[socket.id];
     if (!sender) return;
     const recipient = Object.values(connectedClients).find(c => c.userId === recipientId);
@@ -765,7 +804,10 @@ io.on("connection", (socket) => {
     }
   });
 
-  socket.on("webrtc-answer", ({ answer, callerId }) => {
+  socket.on("webrtc-answer", (payload) => {
+    if (!isPlainObject(payload)) return;
+    const { answer, callerId } = payload;
+    if (!answer || typeof callerId !== "string") return;
     const sender = connectedClients[socket.id];
     if (!sender) return;
     const caller = Object.values(connectedClients).find(c => c.userId === callerId);
@@ -774,7 +816,10 @@ io.on("connection", (socket) => {
     }
   });
 
-  socket.on("webrtc-ice-candidate", ({ candidate, recipientId }) => {
+  socket.on("webrtc-ice-candidate", (payload) => {
+    if (!isPlainObject(payload)) return;
+    const { candidate, recipientId } = payload;
+    if (!candidate || typeof recipientId !== "string") return;
     const sender = connectedClients[socket.id];
     if (!sender) return;
     const recipient = Object.values(connectedClients).find(c => c.userId === recipientId);
