@@ -912,27 +912,57 @@ io.on("connection", (socket) => {
   });
 
   socket.on("call-log-record", (callRecord) => {
+    const senderClient = connectedClients[socket.id];
+    if (!senderClient || !isPlainObject(callRecord)) return;
+    if (typeof callRecord.botId !== "string" || !callRecord.botId.trim()) return;
+    if (callRecord.type !== "voice" && callRecord.type !== "video") return;
+    if (callRecord.direction !== "incoming" && callRecord.direction !== "outgoing") return;
+
+    const sanitizedRecord = {
+      id: typeof callRecord.id === "string" ? sanitizeHTMLInput(callRecord.id.slice(0, 64)) : `call-${Date.now()}`,
+      botId: sanitizeHTMLInput(callRecord.botId.slice(0, 50)),
+      userId: senderClient.userId,
+      type: callRecord.type,
+      direction: callRecord.direction,
+      status: callRecord.status === "missed" ? "missed" : "connected",
+      timestamp: Date.now(),
+      duration: typeof callRecord.duration === "number" && Number.isFinite(callRecord.duration) && callRecord.duration >= 0
+        ? Math.floor(callRecord.duration)
+        : 0
+    };
+
     const allCalls = readJSON(CALLS_FILE);
-    allCalls.push(callRecord);
-    writeJSON(CALLS_FILE, allCalls);
-    io.emit("call-log-broadcast", allCalls);
+    allCalls.push(sanitizedRecord);
+    const trimmedCalls = allCalls.slice(-200);
+    writeJSON(CALLS_FILE, trimmedCalls);
+    io.emit("call-log-broadcast", trimmedCalls);
   });
 
   socket.on("post-status", (statusObj) => {
-    if (!statusObj || typeof statusObj !== "object") return;
+    const senderClient = connectedClients[socket.id];
+    if (!senderClient || !isPlainObject(statusObj)) return;
     if (statusObj.type !== "text" && statusObj.type !== "image") return;
-    
-    // Validate size if status is a base64 image (Layer 14)
-    if (statusObj.type === "image" && statusObj.image && statusObj.image.length > 10 * 1024 * 1024) {
-      return socket.emit("error", { message: "Status image size limit exceeded (Max 10MB)." });
+
+    // Validate image URL/data URI and size limit (Layer 14)
+    if (statusObj.type === "image") {
+      if (typeof statusObj.image !== "string") return;
+      if (statusObj.image.length > 10 * 1024 * 1024) {
+        return socket.emit("error", { message: "Status image size limit exceeded (Max 10MB)." });
+      }
+      const isSafeImage = /^data:image\/(png|jpeg|jpg|gif|webp);base64,/i.test(statusObj.image) || /^https:\/\//i.test(statusObj.image);
+      if (!isSafeImage) {
+        return socket.emit("error", { message: "Invalid status image format." });
+      }
     }
 
-    // Layer 16: Sanitize text caption/content
+    // Layer 16: Sanitize text caption/content and guard CSS background
     if (statusObj.text && typeof statusObj.text === "string") {
-      statusObj.text = sanitizeHTMLInput(statusObj.text);
+      statusObj.text = sanitizeHTMLInput(statusObj.text.slice(0, 500));
     }
     if (statusObj.background && typeof statusObj.background === "string") {
-      statusObj.background = sanitizeHTMLInput(statusObj.background);
+      const bg = statusObj.background.trim();
+      const isSafeBg = /^(#[0-9a-fA-F]{3,8}|linear-gradient\([0-9a-zA-Z#%,.\s-]+\))$/.test(bg);
+      statusObj.background = isSafeBg ? bg : "#7158e2";
     }
 
     let allStatuses = readJSON(STATUSES_FILE);
