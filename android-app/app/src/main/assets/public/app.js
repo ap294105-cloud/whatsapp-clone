@@ -532,6 +532,13 @@ async function importJwkKey(jwk) {
 
 // Hybrid Encryption: RSA-OAEP + AES-GCM
 async function encryptMessagePayload(plaintext, recipientId) {
+  const target = state.bots.find(b => b.id === recipientId);
+  const isNonE2EE = (target && (target.isBot || target.isGroup)) ||
+    (typeof recipientId === "string" && (recipientId.startsWith("bot-") || recipientId.startsWith("group-")));
+  if (isNonE2EE) {
+    return { ciphertext: plaintext, isUnencrypted: true };
+  }
+
   const recipientKey = peerPublicKeys[recipientId];
   if (!recipientKey) {
     showToast("⚠️ Message sent without E2EE — recipient key not available");
@@ -1718,28 +1725,44 @@ function bindDOMEvents() {
   document.getElementById("status-nav-next").addEventListener("click", () => advanceStatus(1));
 
   // Status reply send
-  document.getElementById("status-reply-send-btn").addEventListener("click", () => {
+  document.getElementById("status-reply-send-btn").addEventListener("click", async () => {
     const input = document.getElementById("status-reply-input");
     const textVal = input.value.trim();
     if (textVal && state.activeStatusGroup) {
       const targetId = state.activeStatusGroup.botId;
+      if (targetId === "user") {
+        showToast("You cannot reply to your own status.");
+        return;
+      }
       input.value = "";
       closeStatusViewer();
       openChatWithContact(targetId);
 
+      const plainReply = `*Replied to status:* "${textVal}"`;
+      const payload = await encryptMessagePayload(plainReply, targetId);
       const msgId = "msg-status-reply-" + Date.now();
       const newMsg = {
         id: msgId,
         chatId: targetId,
         sender: state.userProfile.userId,
-        text: `*Replied to status:* "${textVal}"`,
+        text: payload.ciphertext,
+        encryptedKey: payload.encryptedKey,
+        senderEncryptedKey: payload.senderEncryptedKey,
+        iv: payload.iv,
+        isUnencrypted: payload.isUnencrypted,
         timestamp: Date.now(),
         type: "text",
         status: "sent"
       };
 
+      const localCopy = {
+        ...newMsg,
+        text: plainReply,
+        isUnencrypted: true
+      };
+
       socket.emit("send-message", newMsg);
-      state.messages.push(newMsg);
+      state.messages.push(localCopy);
       renderMessagesList();
     }
   });
@@ -2637,27 +2660,35 @@ async function sendMessage() {
   socket.emit("typing-state", { recipientId: state.activeChatId, typing: false });
 }
 
-function sendAttachmentMessage(type, fileData, fileName, fileSize = 0) {
+async function sendAttachmentMessage(type, fileData, fileName, fileSize = 0) {
   if (!state.activeChatId) return;
 
   const msgId = "msg-" + Date.now();
-  
+  const payload = await encryptMessagePayload(fileData, state.activeChatId);
   const isOnline = socket.connected && navigator.onLine;
 
   const newMsg = {
     id: msgId,
     chatId: state.activeChatId,
     sender: state.userProfile.userId,
-    text: fileData,
+    text: payload.ciphertext,
+    encryptedKey: payload.encryptedKey,
+    senderEncryptedKey: payload.senderEncryptedKey,
+    iv: payload.iv,
     fileName: fileName,
     size: fileSize,
     timestamp: Date.now(),
     type: type,
     status: isOnline ? "sent" : "sending",
-    isUnencrypted: true
+    isUnencrypted: payload.isUnencrypted
   };
 
-  state.messages.push(newMsg);
+  const localCopy = {
+    ...newMsg,
+    text: fileData,
+    isUnencrypted: true
+  };
+  state.messages.push(localCopy);
   
   if (isOnline) {
     socket.emit("send-message", newMsg);
