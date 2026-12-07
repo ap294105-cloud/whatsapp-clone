@@ -19,18 +19,44 @@ const cors = require("cors");
 const rateLimit = require("express-rate-limit");
 const hpp = require("hpp");
 
+const PORT = process.env.PORT || 3000;
+
+function getAllowedOrigins() {
+  const defaults = [
+    `http://localhost:${PORT}`,
+    `http://127.0.0.1:${PORT}`,
+    "http://10.0.2.2:3000",
+    "file://"
+  ];
+  const extra = (process.env.ALLOWED_ORIGINS || "")
+    .split(",")
+    .map(s => s.trim())
+    .filter(Boolean);
+  return [...new Set([...defaults, ...extra])];
+}
+
+function corsOriginValidator(origin, callback) {
+  // Allow same-origin / non-browser requests and Android WebView file:// ("null") origins
+  if (!origin || origin === "null") {
+    return callback(null, true);
+  }
+  const allowed = getAllowedOrigins();
+  if (allowed.includes(origin)) {
+    return callback(null, true);
+  }
+  return callback(new Error("Origin not allowed by CORS policy"));
+}
+
 const app = reportExpressSetup();
 const server = http.createServer(app);
 
 // Layer 11: CORS constraints for Socket.io connections
 const io = socketIo(server, {
   cors: {
-    origin: ["http://localhost:3000", "http://127.0.0.1:3000"],
+    origin: corsOriginValidator,
     methods: ["GET", "POST"]
   }
 });
-
-const PORT = process.env.PORT || 3000;
 
 // Setup directories for persistent data
 const DATA_DIR = path.join(__dirname, "data");
@@ -64,6 +90,16 @@ function reportExpressSetup() {
   serverApp.disable("x-powered-by");
   
   // Layer 1 & 2 & 9: Secure headers with Helmet + Custom Content Security Policy
+  const cspConnectSrc = [
+    "'self'",
+    "ws:",
+    "wss:",
+    `http://localhost:${PORT}`,
+    `http://127.0.0.1:${PORT}`,
+    ...getAllowedOrigins().filter(o => o.startsWith("http")),
+    "https://www.gstatic.com",
+    "https://identitytoolkit.googleapis.com"
+  ];
   serverApp.use(
     helmet({
       contentSecurityPolicy: {
@@ -73,10 +109,10 @@ function reportExpressSetup() {
           styleSrc: ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com"],
           imgSrc: ["'self'", "data:", "https://api.dicebear.com", "https://images.unsplash.com", "https://www.gstatic.com"],
           fontSrc: ["'self'", "https://fonts.gstatic.com"],
-          connectSrc: ["'self'", "ws:", "wss:", "http://localhost:3000", "http://127.0.0.1:3000", "https://www.gstatic.com", "https://identitytoolkit.googleapis.com"],
+          connectSrc: [...new Set(cspConnectSrc)],
           frameSrc: ["'self'", "https://*.firebaseapp.com"],
           objectSrc: ["'none'"],
-          upgradeInsecureRequests: [],
+          upgradeInsecureRequests: process.env.NODE_ENV === "production" ? [] : null,
         },
       },
       crossOriginEmbedderPolicy: false,
@@ -86,7 +122,7 @@ function reportExpressSetup() {
 
   // Layer 3: CORS Restriction
   serverApp.use(cors({
-    origin: ["http://localhost:3000", "http://127.0.0.1:3000"],
+    origin: corsOriginValidator,
     methods: ["GET", "POST"],
     allowedHeaders: ["Content-Type", "Authorization", "X-Admin-Reset-Token"]
   }));
@@ -1019,6 +1055,29 @@ app.post("/api/invite-contact", async (req, res) => {
   }
 });
 
+// Health check endpoint for deployment probes and connection verification
+app.get("/api/health", (req, res) => {
+  res.json({
+    ok: true,
+    status: "healthy",
+    uptimeSeconds: Math.floor(process.uptime()),
+    activeConnections: Object.keys(connectedClients).length
+  });
+});
+
 server.listen(PORT, () => {
   console.log(`WhatsApp Clone Server listening on http://localhost:${PORT}`);
 });
+
+function gracefulShutdown(signal) {
+  console.log(`Received ${signal}. Closing server gracefully...`);
+  io.close(() => {
+    server.close(() => {
+      process.exit(0);
+    });
+  });
+  setTimeout(() => process.exit(1), 5000).unref();
+}
+
+process.on("SIGINT", () => gracefulShutdown("SIGINT"));
+process.on("SIGTERM", () => gracefulShutdown("SIGTERM"));
