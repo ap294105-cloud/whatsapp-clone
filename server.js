@@ -355,30 +355,36 @@ app.post("/api/verify-otp", (req, res) => {
 let connectedClients = {}; // socket.id -> { username, avatar, bio, userId, sharePresence, privacy }
 let userKeys = readJSON(KEYS_FILE, {});
 
+function emitToUser(userId, event, data) {
+  let delivered = false;
+  for (const client of Object.values(connectedClients)) {
+    if (client.userId === userId) {
+      io.to(client.socketId).emit(event, data);
+      delivered = true;
+    }
+  }
+  return delivered;
+}
+
 function broadcastRosterUpdate() {
-  const roster = Object.values(connectedClients).map(c => {
+  const uniqueUsers = new Map();
+  for (const c of Object.values(connectedClients)) {
     const privacy = c.privacy || { lastSeen: "everyone", profilePhoto: "everyone", about: "everyone", readReceipts: true, disappearing: "off" };
-    
-    // Determine status (online / offline status share)
     const status = (privacy.lastSeen === "nobody" || c.sharePresence === false) ? "" : "online";
-    
-    // Determine avatar visibility
     const avatar = privacy.profilePhoto === "nobody" ? "https://api.dicebear.com/7.x/adventurer/svg?seed=placeholder" : c.avatar;
-    
-    // Determine bio visibility
     const bio = privacy.about === "nobody" ? "Hey! I am using WhatsApp." : c.bio;
 
-    return {
+    uniqueUsers.set(c.userId, {
       userId: c.userId,
       username: c.username,
       avatar: avatar,
       bio: bio,
       status: status
-    };
-  });
+    });
+  }
 
   io.emit("roster-update", {
-    onlineUsers: roster,
+    onlineUsers: Array.from(uniqueUsers.values()),
     bots: BOTS
   });
 }
@@ -594,16 +600,11 @@ io.on("connection", (socket) => {
     if (targetGroup) {
       targetGroup.members.forEach(memberId => {
         if (memberId !== msg.sender) {
-          const clientSocket = Object.values(connectedClients).find(c => c.userId === memberId);
-          if (clientSocket) {
-            io.to(clientSocket.socketId).emit("receive-message", msg);
-          }
+          emitToUser(memberId, "receive-message", msg);
         }
       });
     } else {
-      const recipientSocket = Object.values(connectedClients).find(c => c.userId === recipientId);
-      if (recipientSocket) {
-        io.to(recipientSocket.socketId).emit("receive-message", msg);
+      if (emitToUser(recipientId, "receive-message", msg)) {
         socket.emit("message-delivery-feedback", { id: msg.id, status: "read" });
       } else {
         const isBot = BOTS.some(b => b.id === recipientId);
@@ -651,17 +652,11 @@ io.on("connection", (socket) => {
     if (targetGroup) {
       if (!targetGroup.members.includes(senderClient.userId)) return;
       targetGroup.members.forEach(memberId => {
-        const client = Object.values(connectedClients).find(c => c.userId === memberId);
-        if (client) {
-          io.to(client.socketId).emit("message-pinned-broadcast", { chatId, msgId, text: safeText });
-        }
+        emitToUser(memberId, "message-pinned-broadcast", { chatId, msgId, text: safeText });
       });
     } else {
-      socket.emit("message-pinned-broadcast", { chatId, msgId, text: safeText });
-      const recipient = Object.values(connectedClients).find(c => c.userId === chatId);
-      if (recipient) {
-        io.to(recipient.socketId).emit("message-pinned-broadcast", { chatId: senderClient.userId, msgId, text: safeText });
-      }
+      emitToUser(senderClient.userId, "message-pinned-broadcast", { chatId, msgId, text: safeText });
+      emitToUser(chatId, "message-pinned-broadcast", { chatId: senderClient.userId, msgId, text: safeText });
     }
   });
 
@@ -678,17 +673,11 @@ io.on("connection", (socket) => {
     if (targetGroup) {
       if (!targetGroup.members.includes(senderClient.userId)) return;
       targetGroup.members.forEach(memberId => {
-        const client = Object.values(connectedClients).find(c => c.userId === memberId);
-        if (client) {
-          io.to(client.socketId).emit("message-unpinned-broadcast", { chatId });
-        }
+        emitToUser(memberId, "message-unpinned-broadcast", { chatId });
       });
     } else {
-      socket.emit("message-unpinned-broadcast", { chatId });
-      const recipient = Object.values(connectedClients).find(c => c.userId === chatId);
-      if (recipient) {
-        io.to(recipient.socketId).emit("message-unpinned-broadcast", { chatId: senderClient.userId });
-      }
+      emitToUser(senderClient.userId, "message-unpinned-broadcast", { chatId });
+      emitToUser(chatId, "message-unpinned-broadcast", { chatId: senderClient.userId });
     }
   });
 
@@ -774,10 +763,7 @@ io.on("connection", (socket) => {
     writeJSON(GROUPS_FILE, groups);
 
     cleanMembers.forEach(memberId => {
-      const client = Object.values(connectedClients).find(c => c.userId === memberId);
-      if (client) {
-        io.to(client.socketId).emit("group-created", newGroup);
-      }
+      emitToUser(memberId, "group-created", newGroup);
     });
   });
 
@@ -802,25 +788,19 @@ io.on("connection", (socket) => {
       if (!targetGroup.members.includes(sender.userId)) return;
       targetGroup.members.forEach(memberId => {
         if (memberId !== sender.userId) {
-          const client = Object.values(connectedClients).find(c => c.userId === memberId);
-          if (client) {
-            io.to(client.socketId).emit("peer-typing-state", {
-              chatId: recipientId,
-              peerName: sender.username,
-              typing: typing
-            });
-          }
+          emitToUser(memberId, "peer-typing-state", {
+            chatId: recipientId,
+            peerName: sender.username,
+            typing: typing
+          });
         }
       });
     } else {
-      const recipient = Object.values(connectedClients).find(c => c.userId === recipientId);
-      if (recipient) {
-        io.to(recipient.socketId).emit("peer-typing-state", {
-          chatId: sender.userId,
-          peerName: sender.username,
-          typing: typing
-        });
-      }
+      emitToUser(recipientId, "peer-typing-state", {
+        chatId: sender.userId,
+        peerName: sender.username,
+        typing: typing
+      });
     }
   });
 
@@ -832,15 +812,13 @@ io.on("connection", (socket) => {
     const caller = connectedClients[socket.id];
     if (!caller) return;
 
-    const recipient = Object.values(connectedClients).find(c => c.userId === recipientId);
-    if (recipient) {
-      io.to(recipient.socketId).emit("call-incoming-alert", {
-        callerId: caller.userId,
-        callerName: caller.username,
-        callerAvatar: caller.avatar,
-        callType: callType
-      });
-    } else {
+    const delivered = emitToUser(recipientId, "call-incoming-alert", {
+      callerId: caller.userId,
+      callerName: caller.username,
+      callerAvatar: caller.avatar,
+      callType: callType
+    });
+    if (!delivered) {
       const isBot = BOTS.some(b => b.id === recipientId);
       if (isBot) {
         socket.emit("call-connection-established");
@@ -854,20 +832,14 @@ io.on("connection", (socket) => {
     if (!isPlainObject(payload)) return;
     const { recipientId } = payload;
     if (typeof recipientId !== "string") return;
-    const recipient = Object.values(connectedClients).find(c => c.userId === recipientId);
-    if (recipient) {
-      io.to(recipient.socketId).emit("call-hangup-alert");
-    }
+    emitToUser(recipientId, "call-hangup-alert");
   });
 
   socket.on("call-accept", (payload) => {
     if (!isPlainObject(payload)) return;
     const { callerId } = payload;
     if (typeof callerId !== "string") return;
-    const caller = Object.values(connectedClients).find(c => c.userId === callerId);
-    if (caller) {
-      io.to(caller.socketId).emit("call-connection-established");
-    }
+    emitToUser(callerId, "call-connection-established");
   });
 
   // WebRTC SDP Signalling Handlers
@@ -877,10 +849,7 @@ io.on("connection", (socket) => {
     if (!offer || typeof recipientId !== "string") return;
     const sender = connectedClients[socket.id];
     if (!sender) return;
-    const recipient = Object.values(connectedClients).find(c => c.userId === recipientId);
-    if (recipient) {
-      io.to(recipient.socketId).emit("webrtc-offer", { offer, callerId: sender.userId });
-    }
+    emitToUser(recipientId, "webrtc-offer", { offer, callerId: sender.userId });
   });
 
   socket.on("webrtc-answer", (payload) => {
@@ -889,10 +858,7 @@ io.on("connection", (socket) => {
     if (!answer || typeof callerId !== "string") return;
     const sender = connectedClients[socket.id];
     if (!sender) return;
-    const caller = Object.values(connectedClients).find(c => c.userId === callerId);
-    if (caller) {
-      io.to(caller.socketId).emit("webrtc-answer", { answer, recipientId: sender.userId });
-    }
+    emitToUser(callerId, "webrtc-answer", { answer, recipientId: sender.userId });
   });
 
   socket.on("webrtc-ice-candidate", (payload) => {
@@ -901,10 +867,7 @@ io.on("connection", (socket) => {
     if (!candidate || typeof recipientId !== "string") return;
     const sender = connectedClients[socket.id];
     if (!sender) return;
-    const recipient = Object.values(connectedClients).find(c => c.userId === recipientId);
-    if (recipient) {
-      io.to(recipient.socketId).emit("webrtc-ice-candidate", { candidate, senderId: sender.userId });
-    }
+    emitToUser(recipientId, "webrtc-ice-candidate", { candidate, senderId: sender.userId });
   });
 
   socket.on("call-log-record", (callRecord) => {
