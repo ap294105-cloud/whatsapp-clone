@@ -245,14 +245,14 @@ const BOT_RESPONSE_ENGINE = {
 
 function generateBotResponse(botId, messageText) {
   const engine = BOT_RESPONSE_ENGINE[botId] || BOT_RESPONSE_ENGINE["bot-alice"];
-  const textClean = messageText.toLowerCase().trim();
+  const textClean = (typeof messageText === "string" ? messageText : "").toLowerCase().trim();
   for (const group of engine.keywords) {
     if (group.keys.some(k => textClean.includes(k))) {
       return group.replies[Math.floor(Math.random() * group.replies.length)];
     }
   }
   const greetingsList = ["hi", "hello", "hey", "morning", "yo"];
-  if (greetingsList.some(g => textClean.startsWith(g) || textClean === g)) {
+  if (greetingsList.some(g => textClean === g || textClean.startsWith(g + " ") || textClean.startsWith(g + ",") || textClean.startsWith(g + "!"))) {
     return engine.greetings[Math.floor(Math.random() * engine.greetings.length)];
   }
   return engine.default[Math.floor(Math.random() * engine.default.length)];

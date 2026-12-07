@@ -32,7 +32,7 @@ const INITIAL_BOTS = [
   },
   {
     id: "bot-charlie",
-    name: "Charlie  Grandma ❤️",
+    name: "Charlie Grandma ❤️",
     avatar: "https://api.dicebear.com/7.x/adventurer/svg?seed=Charlie",
     phone: "+1 (555) 438-1992",
     bio: "Baking cookies today! 👵🍪",
@@ -209,7 +209,7 @@ const INITIAL_MESSAGES = [
     id: "msg-e3",
     chatId: "bot-eva",
     sender: "bot-eva",
-    text: "Here is the exact location of my hotel. Highly recommend it if you visit!",
+    caption: "Here is the exact location of my hotel. Highly recommend it if you visit!",
     timestamp: Date.now() - 3600000 * 24,
     type: "location",
     text: "Tokyo, Japan",
@@ -288,7 +288,7 @@ const BOT_RESPONSE_ENGINE = {
     ],
     keywords: [
       {
-        keys: ["leak", "bug", "error", "leak", "crash", "compile", "run", "broken"],
+        keys: ["leak", "bug", "error", "crash", "compile", "run", "broken"],
         replies: [
           "Ugh! Did you try console.logging every line? 😅 Or check stackoverflow?",
           "Check if there is a circular dependency. That always leaks memory in JS.",
@@ -479,7 +479,7 @@ const BOT_RESPONSE_ENGINE = {
  */
 function generateBotResponse(botId, messageText) {
   const engine = BOT_RESPONSE_ENGINE[botId] || BOT_RESPONSE_ENGINE["bot-alice"];
-  const textClean = messageText.toLowerCase().trim();
+  const textClean = (typeof messageText === "string" ? messageText : "").toLowerCase().trim();
   
   // 1. Check Keywords matching
   for (const group of engine.keywords) {
@@ -489,9 +489,9 @@ function generateBotResponse(botId, messageText) {
     }
   }
   
-  // 2. Check Greetings
+  // 2. Check Greetings (match whole word/prefix boundary)
   const greetingsList = ["hi", "hello", "hey", "morning", "good morning", "yo", "hola"];
-  if (greetingsList.some(g => textClean.startsWith(g) || textClean === g)) {
+  if (greetingsList.some(g => textClean === g || textClean.startsWith(g + " ") || textClean.startsWith(g + ",") || textClean.startsWith(g + "!"))) {
     const idx = Math.floor(Math.random() * engine.greetings.length);
     return engine.greetings[idx];
   }
