@@ -270,6 +270,8 @@ async function checkSessionPersistence() {
     });
 
     document.getElementById("login-overlay").style.display = "none";
+    hasCompletedInitialJoin = true;
+    flushOutboxQueue();
     console.log("Auto-login successful for:", state.userProfile.name);
   } else if (storedPhone) {
     // Phone is saved but session expired — try to recover profile from backend
@@ -303,6 +305,8 @@ async function checkSessionPersistence() {
         });
 
         document.getElementById("login-overlay").style.display = "none";
+        hasCompletedInitialJoin = true;
+        flushOutboxQueue();
         console.log("Profile recovered from backend for:", state.userProfile.name);
       }
     } catch (err) {
@@ -338,8 +342,20 @@ function updateConnectionStatus(status) {
   }
 }
 
+let hasCompletedInitialJoin = false;
+
+function persistOutboxQueue() {
+  try {
+    localStorage.setItem("wa_clone_outbox", JSON.stringify(state.outboxQueue || []));
+  } catch (err) {
+    console.warn("Unable to persist offline outbox to localStorage:", err);
+    showToast("Offline outbox storage quota exceeded.");
+  }
+}
+
 // Flush Offline Outbox Queue
 function flushOutboxQueue() {
+  if (!socket.connected || !state.userProfile.userId || !localStorage.getItem("wa_clone_login_time")) return;
   if (!state.outboxQueue || state.outboxQueue.length === 0) return;
   console.log(`Flushing ${state.outboxQueue.length} queued offline messages...`);
   
@@ -354,7 +370,7 @@ function flushOutboxQueue() {
   });
   
   state.outboxQueue = [];
-  localStorage.setItem("wa_clone_outbox", JSON.stringify([]));
+  persistOutboxQueue();
   renderMessagesList();
   renderChatsList();
 }
@@ -362,6 +378,7 @@ function flushOutboxQueue() {
 // Re-join on socket reconnection and flush offline outbox queue
 socket.on("connect", () => {
   updateConnectionStatus("connected");
+  if (!hasCompletedInitialJoin) return;
   
   if (state.userProfile.userId && localStorage.getItem("wa_clone_login_time")) {
     socket.emit("user-join", {
@@ -377,10 +394,19 @@ socket.on("connect", () => {
         socket.emit("share-public-key", { userId: state.userProfile.userId, publicKey: jwk });
       }).catch(() => {});
     }
+    flushOutboxQueue();
   }
-  
-  // Flush outbox queue
-  flushOutboxQueue();
+});
+
+socket.on("error", (payload) => {
+  const message = payload && typeof payload === "object" ? payload.message : String(payload || "Server error");
+  showToast(message || "Server rejected the request.");
+});
+
+socket.on("forced-logout", (payload) => {
+  const message = (payload && payload.message) || "Too many concurrent connections. Logged out.";
+  showToast(message);
+  setTimeout(() => logoutSession(), 1200);
 });
 
 socket.on("disconnect", () => {
@@ -1084,10 +1110,13 @@ function bindDOMEvents() {
           username: state.userProfile.name,
           avatar: state.userProfile.avatar,
           bio: state.userProfile.bio,
-          userId: state.userProfile.userId
+          userId: state.userProfile.userId,
+          privacy: state.privacy
         });
 
         await restoreOrGenerateCryptoKeys();
+        hasCompletedInitialJoin = true;
+        flushOutboxQueue();
 
         document.getElementById("login-overlay").style.display = "none";
         showToast("Welcome back! Logged in with existing profile.");
@@ -1200,6 +1229,8 @@ function bindDOMEvents() {
 
     // Generate cryptographic keys for E2EE
     await generateCryptoKeyPair();
+    hasCompletedInitialJoin = true;
+    flushOutboxQueue();
 
     document.getElementById("login-overlay").style.display = "none";
     showToast("Profile set up! Welcome to WhatsApp Web.");
@@ -2645,7 +2676,7 @@ async function sendMessage() {
   } else {
     state.outboxQueue = state.outboxQueue || [];
     state.outboxQueue.push(newMsg);
-    localStorage.setItem("wa_clone_outbox", JSON.stringify(state.outboxQueue));
+    persistOutboxQueue();
     showToast("Message queued offline. Will send when reconnected.");
   }
 
@@ -2695,7 +2726,7 @@ async function sendAttachmentMessage(type, fileData, fileName, fileSize = 0) {
   } else {
     state.outboxQueue = state.outboxQueue || [];
     state.outboxQueue.push(newMsg);
-    localStorage.setItem("wa_clone_outbox", JSON.stringify(state.outboxQueue));
+    persistOutboxQueue();
     showToast("Attachment queued offline. Will send when reconnected.");
   }
 
