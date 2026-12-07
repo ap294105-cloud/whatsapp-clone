@@ -520,6 +520,11 @@ io.on("connection", (socket) => {
 
   // Client messages message (Direct vs Group routing) (Harden - Layer 14, 15, 16, 21, 27)
   socket.on("send-message", (msg) => {
+    const senderClient = connectedClients[socket.id];
+    if (!senderClient) {
+      return socket.emit("error", { message: "Authentication required before sending messages." });
+    }
+
     // Layer 15: Socket Message Rate Limiting
     const now = Date.now();
     if (now > resetTime) {
@@ -538,6 +543,9 @@ io.on("connection", (socket) => {
     if (!msg.id || typeof msg.id !== "string" || msg.id.length > 50) return;
     if (!msg.chatId || typeof msg.chatId !== "string" || msg.chatId.length > 50) return;
     if (!msg.sender || typeof msg.sender !== "string" || msg.sender.length > 50) return;
+    if (msg.sender !== senderClient.userId) {
+      return socket.emit("error", { message: "Security error: Sender identity mismatch." });
+    }
     if (!msg.type || !["text", "image", "doc", "location", "voice", "deleted"].includes(msg.type)) return;
 
     // Validate size if doc or image (Max 15MB upload)
@@ -566,15 +574,18 @@ io.on("connection", (socket) => {
       }
     }
 
+    const recipientId = msg.chatId;
+    const groups = readJSON(GROUPS_FILE);
+    const targetGroup = groups.find(g => g.id === recipientId);
+
+    if (recipientId.startsWith("group-") && (!targetGroup || !targetGroup.members.includes(senderClient.userId))) {
+      return socket.emit("error", { message: "Access denied: You are not a member of this group." });
+    }
+
     const allMsgs = readJSON(MESSAGES_FILE);
     msg.timestamp = Date.now();
     allMsgs.push(msg);
     writeJSON(MESSAGES_FILE, allMsgs);
-
-    const recipientId = msg.chatId;
-
-    const groups = readJSON(GROUPS_FILE);
-    const targetGroup = groups.find(g => g.id === recipientId);
 
     if (targetGroup) {
       targetGroup.members.forEach(memberId => {
@@ -621,19 +632,60 @@ io.on("connection", (socket) => {
     }
   });
 
-  // Pin message action
+  // Pin message action (scoped to chat participants/group members)
   socket.on("pin-message", (payload) => {
     if (!isPlainObject(payload)) return;
+    const senderClient = connectedClients[socket.id];
+    if (!senderClient) return;
     const { chatId, msgId, text } = payload;
     if (typeof chatId !== "string" || typeof msgId !== "string") return;
-    io.emit("message-pinned-broadcast", { chatId, msgId, text: typeof text === "string" ? text : "" });
+
+    const safeText = sanitizeHTMLInput(typeof text === "string" ? text : "");
+    const groups = readJSON(GROUPS_FILE);
+    const targetGroup = groups.find(g => g.id === chatId);
+
+    if (targetGroup) {
+      if (!targetGroup.members.includes(senderClient.userId)) return;
+      targetGroup.members.forEach(memberId => {
+        const client = Object.values(connectedClients).find(c => c.userId === memberId);
+        if (client) {
+          io.to(client.socketId).emit("message-pinned-broadcast", { chatId, msgId, text: safeText });
+        }
+      });
+    } else {
+      socket.emit("message-pinned-broadcast", { chatId, msgId, text: safeText });
+      const recipient = Object.values(connectedClients).find(c => c.userId === chatId);
+      if (recipient) {
+        io.to(recipient.socketId).emit("message-pinned-broadcast", { chatId: senderClient.userId, msgId, text: safeText });
+      }
+    }
   });
 
   socket.on("unpin-message", (payload) => {
     if (!isPlainObject(payload)) return;
+    const senderClient = connectedClients[socket.id];
+    if (!senderClient) return;
     const { chatId } = payload;
     if (typeof chatId !== "string") return;
-    io.emit("message-unpinned-broadcast", { chatId });
+
+    const groups = readJSON(GROUPS_FILE);
+    const targetGroup = groups.find(g => g.id === chatId);
+
+    if (targetGroup) {
+      if (!targetGroup.members.includes(senderClient.userId)) return;
+      targetGroup.members.forEach(memberId => {
+        const client = Object.values(connectedClients).find(c => c.userId === memberId);
+        if (client) {
+          io.to(client.socketId).emit("message-unpinned-broadcast", { chatId });
+        }
+      });
+    } else {
+      socket.emit("message-unpinned-broadcast", { chatId });
+      const recipient = Object.values(connectedClients).find(c => c.userId === chatId);
+      if (recipient) {
+        io.to(recipient.socketId).emit("message-unpinned-broadcast", { chatId: senderClient.userId });
+      }
+    }
   });
 
   // Delete message action
@@ -676,12 +728,17 @@ io.on("connection", (socket) => {
   // Create Group Chat channel (Layer 14 & 16)
   socket.on("create-group", (payload) => {
     if (!isPlainObject(payload)) return;
+    const creator = connectedClients[socket.id];
+    if (!creator) return;
     const { groupName, members } = payload;
     if (!groupName || typeof groupName !== "string" || groupName.length > 50) return;
     if (!Array.isArray(members) || members.length === 0 || members.length > 100) return;
 
     const cleanGroupName = sanitizeHTMLInput(groupName);
-    const cleanMembers = members.map(m => sanitizeHTMLInput(m));
+    const cleanMembers = [...new Set([
+      creator.userId,
+      ...members.filter(m => typeof m === "string" && m.trim().length > 0).map(m => sanitizeHTMLInput(m))
+    ])];
 
     const groups = readJSON(GROUPS_FILE);
     const newGroup = {
@@ -721,6 +778,7 @@ io.on("connection", (socket) => {
     const targetGroup = groups.find(g => g.id === recipientId);
 
     if (targetGroup) {
+      if (!targetGroup.members.includes(sender.userId)) return;
       targetGroup.members.forEach(memberId => {
         if (memberId !== sender.userId) {
           const client = Object.values(connectedClients).find(c => c.userId === memberId);
