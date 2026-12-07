@@ -45,9 +45,14 @@ function decryptJwk(cipherTextBase64, secretKey) {
 }
 
 // Establish WebSocket Connection with dynamic fallback
-const savedBackendUrl = localStorage.getItem("wa_clone_backend_url");
+const savedBackendUrl = (localStorage.getItem("wa_clone_backend_url") || "").trim().replace(/\/+$/, "");
 const socketUrl = savedBackendUrl || (window.location.protocol === "file:" ? "http://10.0.2.2:3000" : "");
 const socket = io(socketUrl);
+
+function buildApiUrl(endpoint) {
+  const cleanEndpoint = endpoint.startsWith("/") ? endpoint : `/${endpoint}`;
+  return socketUrl ? `${socketUrl}${cleanEndpoint}` : cleanEndpoint;
+}
 
 // WebRTC Media & Cryptographic Key variables
 let localStream = null;
@@ -64,7 +69,7 @@ let confirmationResult = null;
 
 async function checkAndInitFirebase() {
   try {
-    const res = await fetch("/api/firebase-config");
+    const res = await fetch(buildApiUrl("/api/firebase-config"));
     const data = await res.json();
     if (data.success && data.config && data.config.apiKey) {
       // Initialize using global compat scripts loaded in HTML
@@ -269,7 +274,7 @@ async function checkSessionPersistence() {
   } else if (storedPhone) {
     // Phone is saved but session expired — try to recover profile from backend
     try {
-      const res = await fetch(`/api/profile?phone=${encodeURIComponent(storedPhone)}`);
+      const res = await fetch(buildApiUrl(`/api/profile?phone=${encodeURIComponent(storedPhone)}`));
       const data = await res.json();
       if (data.success && data.exists) {
         // Profile still exists on server — auto-restore it!
@@ -1004,7 +1009,7 @@ function bindDOMEvents() {
         }
       } else {
         // Local simulated fallback
-        fetch("/api/send-otp", {
+        fetch(buildApiUrl("/api/send-otp"), {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ phoneNumber: fullPhoneNumber })
@@ -1049,7 +1054,7 @@ function bindDOMEvents() {
   // Helper function to process successful verification
   async function handleVerificationSuccess() {
     try {
-      const res = await fetch(`/api/profile?phone=${encodeURIComponent(state.tempProfile.phone)}`);
+      const res = await fetch(buildApiUrl(`/api/profile?phone=${encodeURIComponent(state.tempProfile.phone)}`));
       const data = await res.json();
       if (data.success && data.exists) {
         // Restore pre-existing profile details and skip Setup screen!
@@ -1115,7 +1120,7 @@ function bindDOMEvents() {
         }
       } else {
         // Local simulated fallback check
-        fetch("/api/verify-otp", {
+        fetch(buildApiUrl("/api/verify-otp"), {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ phoneNumber: state.tempProfile.phone, code: codeVal })
@@ -1174,7 +1179,7 @@ function bindDOMEvents() {
     });
 
     // Save newly created profile to the server db
-    fetch("/api/profile", {
+    fetch(buildApiUrl("/api/profile"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -1309,7 +1314,7 @@ function bindDOMEvents() {
       return;
     }
     try {
-      const res = await fetch("/api/reset", {
+      const res = await fetch(buildApiUrl("/api/reset"), {
         method: "POST",
         headers: { "X-Admin-Reset-Token": token.trim() }
       });
@@ -1336,8 +1341,20 @@ function bindDOMEvents() {
   const serverUrlInput = document.getElementById("settings-server-url-input");
   serverUrlInput.value = localStorage.getItem("wa_clone_backend_url") || "";
   serverUrlInput.addEventListener("change", (e) => {
-    const val = e.target.value.trim();
+    const val = e.target.value.trim().replace(/\/+$/, "");
     if (val) {
+      try {
+        const parsed = new URL(val);
+        if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+          showToast("Server URL must start with http:// or https://");
+          e.target.value = localStorage.getItem("wa_clone_backend_url") || "";
+          return;
+        }
+      } catch (_) {
+        showToast("Please enter a valid Server URL.");
+        e.target.value = localStorage.getItem("wa_clone_backend_url") || "";
+        return;
+      }
       localStorage.setItem("wa_clone_backend_url", val);
     } else {
       localStorage.removeItem("wa_clone_backend_url");
@@ -1835,7 +1852,7 @@ function bindDOMEvents() {
     }
 
     try {
-      const res = await fetch(`/api/profile?phone=${encodeURIComponent(rawPhone)}`);
+      const res = await fetch(buildApiUrl(`/api/profile?phone=${encodeURIComponent(rawPhone)}`));
       const data = await res.json();
       
       if (data.success && data.exists && data.profile) {
@@ -1880,7 +1897,7 @@ function bindDOMEvents() {
     if (!rawPhone) return;
 
     try {
-      const res = await fetch("/api/invite-contact", {
+      const res = await fetch(buildApiUrl("/api/invite-contact"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ phoneNumber: rawPhone })
