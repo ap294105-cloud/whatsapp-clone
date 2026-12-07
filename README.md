@@ -90,5 +90,32 @@ The compiled Android package will be available at:
 
 ---
 
+## 🔌 API & Real-Time Architecture
+
+### REST Endpoints
+| Method | Endpoint | Purpose |
+| :--- | :--- | :--- |
+| `GET` | `/api/health` | Health probe returning uptime and active socket count |
+| `GET` | `/api/profile?phone=...` | Look up an existing registered user profile by phone |
+| `POST` | `/api/profile` | Create or update a user profile while preserving privacy settings |
+| `POST` | `/api/send-otp` | Generate a 6-digit `crypto.randomInt` OTP (5 min TTL) via Twilio or terminal simulation |
+| `POST` | `/api/verify-otp` | Verify OTP with constant-time comparison and 5-attempt lockout (`429`) |
+| `POST` | `/api/invite-contact` | Send an SMS invitation link via Twilio or terminal simulation |
+| `GET` | `/api/firebase-config` | Serve optional Firebase Phone Auth client configuration |
+| `POST` | `/api/reset` | Reset persisted JSON stores (requires `X-Admin-Reset-Token` matching `ADMIN_RESET_TOKEN`) |
+
+### Socket.io Events
+- **Session & Keys**: `user-join`, `share-public-key`, `public-key-sync`, `public-key-update`, `roster-update`, `forced-logout`
+- **Messaging & Groups**: `send-message`, `receive-message`, `message-delivery-feedback`, `delete-message`, `pin-message`, `unpin-message`, `create-group`, `typing-state`
+- **Statuses & Calls**: `post-status`, `status-broadcast`, `call-dial`, `call-accept`, `call-hangup`, `call-log-record`, `webrtc-offer`, `webrtc-answer`, `webrtc-ice-candidate`
+
+### Hybrid E2EE Flow
+Direct human-to-human messages and attachments use Web Crypto (`SubtleCrypto`):
+1. Each client generates a 2048-bit `RSA-OAEP` (`SHA-256`) keypair, shares its public JWK via `share-public-key`, and stores its private key locally.
+2. Each outgoing message generates a fresh 256-bit `AES-GCM` key and 12-byte random IV to encrypt the payload, then wraps the AES key separately for both the recipient (`encryptedKey`) and sender (`senderEncryptedKey`).
+3. `server.js` enforces encryption on human-to-human direct chats whenever both participants have registered public keys.
+
+---
+
 ## 📜 License
 This project is open-source and available under the MIT License.
