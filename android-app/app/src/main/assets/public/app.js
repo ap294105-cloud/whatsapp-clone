@@ -1301,14 +1301,27 @@ function bindDOMEvents() {
   });
 
   // Reset database options endpoint
-  document.getElementById("reset-app-btn").addEventListener("click", () => {
-    if (confirm("Reset all messages on the Server?")) {
-      fetch("/api/reset", { method: "POST" })
-        .then(res => res.json())
-        .then(data => {
-          showToast(data.message);
-          window.location.reload();
-        });
+  document.getElementById("reset-app-btn").addEventListener("click", async () => {
+    if (!confirm("Reset all messages on the Server?")) return;
+    const token = prompt("Enter Admin Reset Token:");
+    if (!token) {
+      showToast("Reset cancelled: admin token required.");
+      return;
+    }
+    try {
+      const res = await fetch("/api/reset", {
+        method: "POST",
+        headers: { "X-Admin-Reset-Token": token.trim() }
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        showToast(data.message || "Server database reset.");
+        window.location.reload();
+      } else {
+        showToast(data.error || "Failed to reset database.");
+      }
+    } catch (err) {
+      showToast("Error contacting reset endpoint.");
     }
   });
 
