@@ -890,7 +890,14 @@ socket.on("public-key-update", async ({ userId, publicKey }) => {
 // ==========================================
 // WEBRTC PEER CONNECTION DIALING SYSTEM
 // ==========================================
+let callEndCleanupTimer = null;
+
 socket.on("call-incoming-alert", ({ callerId, callerName, callerAvatar, callType }) => {
+  if (callEndCleanupTimer) {
+    clearTimeout(callEndCleanupTimer);
+    callEndCleanupTimer = null;
+  }
+  state.bufferedIceCandidates = [];
   state.activeCall = {
     peerId: callerId,
     type: callType,
@@ -2762,6 +2769,10 @@ async function sendAttachmentMessage(type, fileData, fileName, fileSize = 0) {
 // ==========================================
 async function startVoiceRecording() {
   try {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      showToast("Voice recording requires HTTPS or a supported browser.");
+      return;
+    }
     const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
     
     state.isRecording = true;
@@ -2906,6 +2917,12 @@ async function triggerCall(type, peerId = null) {
   const peerObj = state.bots.find(p => p.id === targetId);
   if (!peerObj) return;
 
+  if (callEndCleanupTimer) {
+    clearTimeout(callEndCleanupTimer);
+    callEndCleanupTimer = null;
+  }
+  state.bufferedIceCandidates = [];
+
   state.activeCall = {
     peerId: targetId,
     type: type,
@@ -2928,6 +2945,9 @@ async function triggerCall(type, peerId = null) {
   startRingingSynth();
 
   try {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      throw new Error("MediaDevices unavailable in this context");
+    }
     localStream = await navigator.mediaDevices.getUserMedia({
       video: type === "video",
       audio: true
@@ -2956,6 +2976,9 @@ async function acceptIncomingCall() {
   document.getElementById("call-toggle-video").style.display = "flex";
 
   try {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      throw new Error("MediaDevices unavailable in this context");
+    }
     localStream = await navigator.mediaDevices.getUserMedia({
       video: state.activeCall.type === "video",
       audio: true
@@ -3055,9 +3078,11 @@ function hangupActiveCall() {
 }
 
 function closeActiveCallUI() {
-  if (!state.activeCall) return;
+  if (!state.activeCall || state.activeCall.status === "ended") return;
+  state.activeCall.status = "ended";
   clearInterval(state.activeCall.timerInterval);
   stopRingingSynth();
+  state.bufferedIceCandidates = [];
 
   if (localStream) {
     localStream.getTracks().forEach(track => track.stop());
@@ -3089,7 +3114,9 @@ function closeActiveCallUI() {
   document.getElementById("call-overlay-status").textContent = "Call Ended";
   document.querySelector(".calling-avatar-ring").className = "calling-avatar-ring";
 
-  setTimeout(() => {
+  if (callEndCleanupTimer) clearTimeout(callEndCleanupTimer);
+  callEndCleanupTimer = setTimeout(() => {
+    callEndCleanupTimer = null;
     document.getElementById("call-overlay").style.display = "none";
     document.getElementById("minimized-call-banner").style.display = "none";
     state.activeCall = null;
