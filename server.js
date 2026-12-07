@@ -1079,10 +1079,6 @@ app.get("/api/health", (req, res) => {
   });
 });
 
-server.listen(PORT, () => {
-  console.log(`WhatsApp Clone Server listening on http://localhost:${PORT}`);
-});
-
 function gracefulShutdown(signal) {
   console.log(`Received ${signal}. Closing server gracefully...`);
   io.close(() => {
@@ -1093,5 +1089,20 @@ function gracefulShutdown(signal) {
   setTimeout(() => process.exit(1), 5000).unref();
 }
 
-process.on("SIGINT", () => gracefulShutdown("SIGINT"));
-process.on("SIGTERM", () => gracefulShutdown("SIGTERM"));
+if (require.main === module) {
+  server.listen(PORT, () => {
+    console.log(`WhatsApp Clone Server listening on http://localhost:${PORT}`);
+  });
+  process.on("SIGINT", () => gracefulShutdown("SIGINT"));
+  process.on("SIGTERM", () => gracefulShutdown("SIGTERM"));
+}
+
+module.exports = {
+  app,
+  server,
+  io,
+  sanitizeHTMLInput,
+  isPlainObject,
+  generateBotResponse,
+  getAllowedOrigins
+};
