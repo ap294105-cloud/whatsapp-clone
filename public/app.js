@@ -152,6 +152,9 @@ let state = {
   // Custom Wallpaper map
   customWallpapers: {}, // chatId -> wallpaperName
 
+  // Manually added offline contacts
+  addedContacts: [],
+
   // Step OTP temporary data
   tempProfile: null
 };
@@ -707,35 +710,55 @@ window.requestKeyResync = function(peerId) {
 // SOCKET LISTENERS (REAL-TIME EXCHANGE)
 // ==========================================
 socket.on("roster-update", ({ onlineUsers, bots }) => {
-  const filteredUsers = onlineUsers.filter(u => u.userId !== state.userProfile.userId);
+  const prevById = new Map(state.bots.map(b => [b.id, b]));
+  const filteredUsers = (onlineUsers || []).filter(u => u.userId !== state.userProfile.userId);
   
-  const mappedUsers = filteredUsers.map(u => ({
-    id: u.userId,
-    name: u.username,
-    avatar: u.avatar,
-    phone: "+1 (555) Secure-User",
-    bio: u.bio || "Hey! I am using WhatsApp Web.",
-    status: u.status, 
-    unreadCount: 0,
-    muted: false,
-    isBot: false,
-    isGroup: false
-  }));
+  const mappedUsers = filteredUsers.map(u => {
+    const prev = prevById.get(u.userId);
+    return {
+      id: u.userId,
+      name: u.username,
+      avatar: u.avatar,
+      phone: prev && prev.phone ? prev.phone : "+1 (555) Secure-User",
+      bio: u.bio || "Hey! I am using WhatsApp Web.",
+      status: u.status, 
+      unreadCount: prev ? (prev.unreadCount || 0) : 0,
+      muted: prev ? Boolean(prev.muted) : false,
+      isBot: false,
+      isGroup: false
+    };
+  });
 
-  const mappedBots = bots.map(b => ({
-    id: b.id,
-    name: b.name,
-    avatar: b.avatar,
-    phone: b.phone,
-    bio: b.bio,
-    status: b.status,
-    unreadCount: 0,
-    muted: false,
-    isBot: true,
-    isGroup: false
-  }));
+  const onlineUserIds = new Set(mappedUsers.map(u => u.id));
+  const offlineAddedUsers = (state.addedContacts || [])
+    .filter(c => !onlineUserIds.has(c.id))
+    .map(c => {
+      const prev = prevById.get(c.id);
+      return {
+        ...c,
+        status: "offline",
+        unreadCount: prev ? (prev.unreadCount || 0) : (c.unreadCount || 0),
+        muted: prev ? Boolean(prev.muted) : Boolean(c.muted)
+      };
+    });
 
-  state.bots = [...mappedUsers, ...mappedBots, ...state.groups];
+  const mappedBots = (bots || []).map(b => {
+    const prev = prevById.get(b.id);
+    return {
+      id: b.id,
+      name: b.name,
+      avatar: b.avatar,
+      phone: b.phone,
+      bio: b.bio,
+      status: b.status,
+      unreadCount: prev ? (prev.unreadCount || 0) : 0,
+      muted: prev ? Boolean(prev.muted) : false,
+      isBot: true,
+      isGroup: false
+    };
+  });
+
+  state.bots = [...mappedUsers, ...offlineAddedUsers, ...mappedBots, ...state.groups];
   renderPane("chats");
 
   if (state.activeChatId) {
@@ -756,20 +779,25 @@ socket.on("history-messages", async (messages) => {
 });
 
 socket.on("history-groups", (groups) => {
-  state.groups = groups.map(g => ({
-    ...g,
-    phone: "Group Room",
-    bio: "Group conversation",
-    unreadCount: 0,
-    muted: false,
-    isBot: false,
-    isGroup: true
-  }));
+  const prevById = new Map(state.groups.map(g => [g.id, g]));
+  state.groups = (groups || []).map(g => {
+    const prev = prevById.get(g.id);
+    return {
+      ...g,
+      phone: "Group Room",
+      bio: "Group conversation",
+      unreadCount: prev ? (prev.unreadCount || 0) : 0,
+      muted: prev ? Boolean(prev.muted) : false,
+      isBot: false,
+      isGroup: true
+    };
+  });
   state.bots = [...state.bots.filter(b => !b.isGroup), ...state.groups];
   renderPane("chats");
 });
 
 socket.on("group-created", (newGroup) => {
+  if (!newGroup || state.groups.some(g => g.id === newGroup.id)) return;
   const group = {
     ...newGroup,
     phone: "Group Room",
@@ -786,24 +814,30 @@ socket.on("group-created", (newGroup) => {
 });
 
 socket.on("receive-message", async (msg) => {
+  if (!msg || state.messages.some(m => m.id === msg.id)) return;
   msg.text = await decryptMessagePayload(msg);
   msg.isUnencrypted = true;
 
-  state.messages.push(msg);
-  renderMessagesList();
-  renderChatsList();
-  playNotificationSound();
+  const isGroupMsg = typeof msg.chatId === "string" && msg.chatId.startsWith("group-");
+  const conversationId = isGroupMsg
+    ? msg.chatId
+    : (msg.sender === state.userProfile.userId ? msg.chatId : msg.sender);
 
-  if (state.activeChatId === msg.sender || state.activeChatId === msg.chatId) {
+  if (state.activeChatId === conversationId) {
     msg.status = "read";
+    state.messages.push(msg);
+    renderMessagesList();
   } else {
-    const target = state.bots.find(b => b.id === msg.sender || b.id === msg.chatId);
+    state.messages.push(msg);
+    const target = state.bots.find(b => b.id === conversationId);
     if (target) {
       target.unreadCount = (target.unreadCount || 0) + 1;
-      renderChatsList();
       updateGlobalUnreadBadge();
     }
   }
+
+  renderChatsList();
+  playNotificationSound();
 });
 
 socket.on("message-delivery-feedback", ({ id, status }) => {
@@ -1953,9 +1987,12 @@ function bindDOMEvents() {
             phone: data.profile.phone,
             bio: data.profile.bio || "Hey! I am using WhatsApp.",
             status: "offline",
+            unreadCount: 0,
+            muted: false,
             isBot: false,
             isGroup: false
           };
+          state.addedContacts.push(newContact);
           state.bots.push(newContact);
         }
         
