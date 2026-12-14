@@ -1074,7 +1074,10 @@ async function processIceQueue() {
 // ==========================================
 function bindDOMEvents() {
   // Step 1: Send OTP code trigger (calls Firebase Phone Auth or Local Fallback)
-  document.getElementById("login-request-otp-btn").addEventListener("click", async () => {
+  const reqOtpBtn = document.getElementById("login-request-otp-btn");
+  reqOtpBtn.addEventListener("click", async () => {
+    if (reqOtpBtn.disabled) return;
+    reqOtpBtn.disabled = true;
     try {
       const phoneInput = document.getElementById("login-phone-input");
       const phoneVal = phoneInput.value.trim();
@@ -1110,13 +1113,13 @@ function bindDOMEvents() {
         }
       } else {
         // Local simulated fallback
-        fetch(buildApiUrl("/api/send-otp"), {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ phoneNumber: fullPhoneNumber })
-        })
-        .then(res => res.json())
-        .then(data => {
+        try {
+          const res = await fetch(buildApiUrl("/api/send-otp"), {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ phoneNumber: fullPhoneNumber })
+          });
+          const data = await res.json();
           if (data.success) {
             document.getElementById("login-step-phone").style.display = "none";
             document.getElementById("login-step-otp").style.display = "flex";
@@ -1131,15 +1134,16 @@ function bindDOMEvents() {
               document.getElementById("login-otp-input").placeholder = "CHECK TERMINAL";
             }
           }
-        })
-        .catch(err => {
+        } catch (err) {
           console.error(err);
           showToast("Error connecting to OTP dispatch server.");
-        });
+        }
       }
     } catch (e) {
       showToast("Failed to process phone verification.");
       console.error(e);
+    } finally {
+      reqOtpBtn.disabled = false;
     }
   });
 
@@ -1168,10 +1172,7 @@ function bindDOMEvents() {
         localStorage.setItem("wa_clone_userid", state.userProfile.userId);
         localStorage.setItem("wa_clone_phone", state.tempProfile.phone);
 
-        document.getElementById("settings-username-input").value = state.userProfile.name;
-        document.getElementById("settings-user-avatar").src = state.userProfile.avatar;
-        document.getElementById("header-user-avatar").src = state.userProfile.avatar;
-        document.getElementById("header-user-name").textContent = state.userProfile.name;
+        hydrateProfileUI();
 
         socket.emit("user-join", {
           username: state.userProfile.name,
@@ -1200,8 +1201,10 @@ function bindDOMEvents() {
   }
 
   // Step 2: Verify OTP code submit (calls Firebase Auth confirm or Local Fallback)
-  document.getElementById("login-verify-otp-btn").addEventListener("click", async () => {
-  console.log("Verify OTP button clicked");
+  const verifyOtpBtn = document.getElementById("login-verify-otp-btn");
+  verifyOtpBtn.addEventListener("click", async () => {
+    if (verifyOtpBtn.disabled) return;
+    verifyOtpBtn.disabled = true;
     try {
       const otpInput = document.getElementById("login-otp-input");
       const codeVal = otpInput.value.trim();
@@ -1222,27 +1225,28 @@ function bindDOMEvents() {
         }
       } else {
         // Local simulated fallback check
-        fetch(buildApiUrl("/api/verify-otp"), {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ phoneNumber: state.tempProfile.phone, code: codeVal })
-        })
-        .then(res => res.json())
-        .then(data => {
+        try {
+          const res = await fetch(buildApiUrl("/api/verify-otp"), {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ phoneNumber: state.tempProfile.phone, code: codeVal })
+          });
+          const data = await res.json();
           if (data.success) {
-            handleVerificationSuccess();
+            await handleVerificationSuccess();
           } else {
             showToast(data.error || "Invalid OTP Code");
           }
-        })
-        .catch(err => {
+        } catch (err) {
           console.error(err);
           showToast("Error connecting to verification server.");
-        });
+        }
       }
     } catch (e) {
       showToast("Failed to verify OTP code.");
       console.error(e);
+    } finally {
+      verifyOtpBtn.disabled = false;
     }
   });
 
@@ -1354,16 +1358,8 @@ function bindDOMEvents() {
     document.querySelector('[data-tab="settings"]').click();
   });
 
-  // Change avatar seed
-  document.getElementById("change-avatar-btn").addEventListener("click", () => {
-    const randomSeed = Math.random().toString(36).substring(7);
-    const avatarUrl = `https://api.dicebear.com/7.x/adventurer/svg?seed=random-${randomSeed}`;
-    document.getElementById("settings-user-avatar").src = avatarUrl;
-    document.getElementById("header-user-avatar").src = avatarUrl;
-    state.userProfile.avatar = avatarUrl;
-
+  function syncProfileChanges() {
     localStorage.setItem("wa_clone_user_profile", JSON.stringify(state.userProfile));
-
     socket.emit("user-join", {
       username: state.userProfile.name,
       avatar: state.userProfile.avatar,
@@ -1371,41 +1367,55 @@ function bindDOMEvents() {
       userId: state.userProfile.userId,
       privacy: state.privacy
     });
+    const storedPhone = localStorage.getItem("wa_clone_phone");
+    if (storedPhone) {
+      fetch(buildApiUrl("/api/profile"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          phone: storedPhone,
+          name: state.userProfile.name,
+          avatar: state.userProfile.avatar,
+          bio: state.userProfile.bio,
+          userId: state.userProfile.userId
+        })
+      }).catch(err => console.warn("Failed to sync profile update to server:", err));
+    }
+  }
+
+  // Change avatar seed
+  document.getElementById("change-avatar-btn").addEventListener("click", () => {
+    const randomSeed = Math.random().toString(36).substring(7);
+    const avatarUrl = `https://api.dicebear.com/7.x/adventurer/svg?seed=random-${randomSeed}`;
+    document.getElementById("settings-user-avatar").src = avatarUrl;
+    document.getElementById("header-user-avatar").src = avatarUrl;
+    state.userProfile.avatar = avatarUrl;
+    syncProfileChanges();
     showToast("Profile avatar updated!");
   });
 
   // Profile save updates
   document.getElementById("save-username-btn").addEventListener("click", () => {
     const nameVal = document.getElementById("settings-username-input").value.trim();
-    if (nameVal) {
-      state.userProfile.name = nameVal;
-      document.getElementById("header-user-name").textContent = nameVal;
-      localStorage.setItem("wa_clone_user_profile", JSON.stringify(state.userProfile));
-      socket.emit("user-join", {
-        username: nameVal,
-        avatar: state.userProfile.avatar,
-        bio: state.userProfile.bio,
-        userId: state.userProfile.userId,
-        privacy: state.privacy
-      });
-      showToast("Username updated!");
+    if (!nameVal || nameVal.length > 50) {
+      showToast("Display name must be 1 to 50 characters.");
+      return;
     }
+    state.userProfile.name = nameVal;
+    document.getElementById("header-user-name").textContent = nameVal;
+    syncProfileChanges();
+    showToast("Username updated!");
   });
 
   document.getElementById("save-bio-btn").addEventListener("click", () => {
     const bioVal = document.getElementById("settings-bio-input").value.trim();
-    if (bioVal) {
-      state.userProfile.bio = bioVal;
-      localStorage.setItem("wa_clone_user_profile", JSON.stringify(state.userProfile));
-      socket.emit("user-join", {
-        username: state.userProfile.name,
-        avatar: state.userProfile.avatar,
-        bio: bioVal,
-        userId: state.userProfile.userId,
-        privacy: state.privacy
-      });
-      showToast("Bio updated!");
+    if (!bioVal || bioVal.length > 200) {
+      showToast("About bio must be 1 to 200 characters.");
+      return;
     }
+    state.userProfile.bio = bioVal;
+    syncProfileChanges();
+    showToast("Bio updated!");
   });
 
   // Reset database options endpoint
@@ -2003,6 +2013,11 @@ function bindDOMEvents() {
 
   document.getElementById("close-add-contact-btn").addEventListener("click", () => {
     document.getElementById("add-contact-modal").style.display = "none";
+  });
+
+  document.getElementById("add-contact-phone-input").addEventListener("input", () => {
+    document.getElementById("add-contact-not-found-prompt").style.display = "none";
+    document.getElementById("add-contact-submit-btn").style.display = "block";
   });
 
   document.getElementById("add-contact-submit-btn").addEventListener("click", async () => {
