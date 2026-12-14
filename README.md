@@ -50,6 +50,7 @@ cp .env.example .env
 Key variables:
 - `PORT`, `NODE_ENV`, `APP_URL`: HTTP/Socket.io server port and public base URL used in SMS invite links.
 - `ALLOWED_ORIGINS`: Comma-separated origins allowed by CORS and Helmet CSP `connect-src` (for example, your Vercel frontend domain).
+- `TRUST_PROXY`: Reverse-proxy hop count (`1`, `2`, etc.) for accurate client IP rate limiting behind Render/Railway/Fly.io (defaults to `1` when `NODE_ENV=production`; set `0` or `false` to disable).
 - `ADMIN_RESET_TOKEN`: Secret token required in the `X-Admin-Reset-Token` header for `POST /api/reset` (reset is disabled with HTTP 503 if unset).
 - `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_PHONE_NUMBER`: Optional SMS OTP and contact invite credentials. *If omitted, OTP codes and invites are logged to the server terminal.*
 - `FIREBASE_*`: Optional Firebase Phone Auth configuration exposed via `GET /api/firebase-config`.
@@ -59,9 +60,10 @@ Start the backend server:
 ```bash
 npm start
 ```
-The client interface will be available at [http://localhost:3000](http://localhost:3000).
+- **Interactive Product Demo & Simulators**: [http://localhost:3000/](http://localhost:3000/) (`public/demo.html`)
+- **Full Messaging Web Client**: [http://localhost:3000/index.html](http://localhost:3000/index.html) (`public/index.html`)
 
-Run the automated unit and REST API integration test suite:
+Run the automated `node:test` suite (server validation/sanitization helpers, REST API error/OTP/profile integration, and Socket.io E2EE/group/status security tests):
 ```bash
 npm test
 ```
@@ -87,6 +89,8 @@ cd android-app
 ```
 The compiled Android package will be available at:
 `android-app/app/build/outputs/apk/debug/app-debug.apk`
+
+> **Note:** When modifying web client files in `public/` (`app.js`, `bots.js`, `index.html`, `style.css`), mirror those changes into `android-app/app/src/main/assets/public/` before rebuilding the APK.
 
 ---
 
