@@ -262,10 +262,7 @@ async function checkSessionPersistence() {
       return;
     }
 
-    document.getElementById("settings-username-input").value = state.userProfile.name;
-    document.getElementById("settings-user-avatar").src = state.userProfile.avatar;
-    document.getElementById("header-user-avatar").src = state.userProfile.avatar;
-    document.getElementById("header-user-name").textContent = state.userProfile.name;
+    hydrateProfileUI();
 
     // Restore keys FIRST!
     await restoreOrGenerateCryptoKeys();
@@ -299,10 +296,7 @@ async function checkSessionPersistence() {
         localStorage.setItem("wa_clone_user_profile", JSON.stringify(state.userProfile));
         localStorage.setItem("wa_clone_userid", state.userProfile.userId);
 
-        document.getElementById("settings-username-input").value = state.userProfile.name;
-        document.getElementById("settings-user-avatar").src = state.userProfile.avatar;
-        document.getElementById("header-user-avatar").src = state.userProfile.avatar;
-        document.getElementById("header-user-name").textContent = state.userProfile.name;
+        hydrateProfileUI();
 
         await restoreOrGenerateCryptoKeys();
 
@@ -323,6 +317,16 @@ async function checkSessionPersistence() {
       console.warn("Backend profile recovery failed:", err);
     }
   }
+}
+
+function hydrateProfileUI() {
+  const safeAvatar = safeMediaUrl(state.userProfile.avatar, "https://api.dicebear.com/7.x/adventurer/svg?seed=Felix");
+  document.getElementById("settings-username-input").value = state.userProfile.name || "";
+  const bioInput = document.getElementById("settings-bio-input");
+  if (bioInput) bioInput.value = state.userProfile.bio || "";
+  document.getElementById("settings-user-avatar").src = safeAvatar;
+  document.getElementById("header-user-avatar").src = safeAvatar;
+  document.getElementById("header-user-name").textContent = state.userProfile.name || "You";
 }
 
 // Connection Status Banner Helper
@@ -376,6 +380,7 @@ function flushOutboxQueue() {
     const localMsg = state.messages.find(m => m.id === msg.id);
     if (localMsg) {
       localMsg.status = "sent";
+      localMsg._recentlyFlushedAt = Date.now();
     }
   });
   
@@ -770,12 +775,21 @@ socket.on("roster-update", ({ onlineUsers, bots }) => {
 });
 
 socket.on("history-messages", async (messages) => {
-  for (const m of messages) {
+  const incoming = Array.isArray(messages) ? messages : [];
+  for (const m of incoming) {
     m.text = await decryptMessagePayload(m);
     m.isUnencrypted = true;
   }
-  state.messages = messages;
+  const incomingIds = new Set(incoming.map(m => m.id));
+  const outboxIds = new Set((state.outboxQueue || []).map(q => q.id));
+  const now = Date.now();
+  const pendingLocal = (state.messages || []).filter(m =>
+    !incomingIds.has(m.id) &&
+    (m.status === "sending" || outboxIds.has(m.id) || (m._recentlyFlushedAt && now - m._recentlyFlushedAt < 10000))
+  );
+  state.messages = [...incoming, ...pendingLocal].sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
   renderMessagesList();
+  renderChatsList();
 });
 
 socket.on("history-groups", (groups) => {
@@ -2677,7 +2691,7 @@ function openChatWithContact(botId) {
     updateGlobalUnreadBadge();
 
     document.getElementById("chat-header-name").innerHTML = `${escapeHTML(bot.name)} <span class="e2ee-padlock" id="chat-header-padlock" title="End-to-End Encrypted" style="display:none; font-size:12px; margin-left:4px;">🔒</span>`;
-    document.getElementById("chat-header-avatar").src = bot.avatar;
+    document.getElementById("chat-header-avatar").src = safeMediaUrl(bot.avatar, "https://api.dicebear.com/7.x/adventurer/svg?seed=placeholder");
     document.getElementById("chat-header-status").textContent = bot.status;
   }
 
@@ -3566,7 +3580,7 @@ function openDetailDrawer() {
   document.getElementById("detail-name").textContent = bot.name;
   document.getElementById("detail-phone").textContent = bot.phone;
   document.getElementById("detail-bio").textContent = bot.bio;
-  document.getElementById("detail-avatar").src = bot.avatar;
+  document.getElementById("detail-avatar").src = safeMediaUrl(bot.avatar, "https://api.dicebear.com/7.x/adventurer/svg?seed=placeholder");
   document.getElementById("mute-chat-checkbox").checked = bot.muted || false;
 
   const currentWall = state.customWallpapers[state.activeChatId] || "inherit";
