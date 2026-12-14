@@ -1,5 +1,7 @@
 const { describe, it, before, after } = require("node:test");
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
 const {
   server,
   io,
@@ -239,5 +241,248 @@ describe("REST API integration", () => {
     assert.equal(corsRes.status, 403);
     const corsBody = await corsRes.json();
     assert.equal(corsBody.success, false);
+  });
+
+  it("POST /api/invite-contact validates phone numbers and falls back to simulation", async () => {
+    const badRes = await fetch(`${baseUrl}/api/invite-contact`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ phoneNumber: "123" })
+    });
+    assert.equal(badRes.status, 400);
+
+    const okRes = await fetch(`${baseUrl}/api/invite-contact`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ phoneNumber: "+15551239876" })
+    });
+    assert.equal(okRes.status, 200);
+    const body = await okRes.json();
+    assert.equal(body.success, true);
+    assert.equal(body.method, "simulation");
+  });
+
+  it("GET /api/firebase-config reports unconfigured state when env vars are absent", async () => {
+    const prevKey = process.env.FIREBASE_API_KEY;
+    delete process.env.FIREBASE_API_KEY;
+    const res = await fetch(`${baseUrl}/api/firebase-config`);
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.success, false);
+    if (prevKey !== undefined) {
+      process.env.FIREBASE_API_KEY = prevKey;
+    }
+  });
+});
+
+function createSocketClient(httpBaseUrl) {
+  const wsUrl = httpBaseUrl.replace(/^http/, "ws") + "/socket.io/?EIO=4&transport=websocket";
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(wsUrl);
+    const waiters = [];
+    const queue = [];
+
+    const dispatch = (eventName, data) => {
+      for (let i = 0; i < waiters.length; i++) {
+        if (waiters[i].event === eventName) {
+          const w = waiters.splice(i, 1)[0];
+          clearTimeout(w.timer);
+          w.resolve(data);
+          return;
+        }
+      }
+      queue.push({ event: eventName, data });
+    };
+
+    const client = {
+      emit(event, payload) {
+        ws.send(`42${JSON.stringify([event, payload])}`);
+      },
+      waitFor(event, timeoutMs = 3000) {
+        const queuedIdx = queue.findIndex(item => item.event === event);
+        if (queuedIdx !== -1) {
+          return Promise.resolve(queue.splice(queuedIdx, 1)[0].data);
+        }
+        return new Promise((res, rej) => {
+          const timer = setTimeout(() => {
+            const idx = waiters.findIndex(w => w.timer === timer);
+            if (idx !== -1) waiters.splice(idx, 1);
+            rej(new Error(`Timed out waiting for socket event "${event}"`));
+          }, timeoutMs);
+          waiters.push({ event, resolve: res, timer });
+        });
+      },
+      close() {
+        return new Promise((res) => {
+          if (ws.readyState === WebSocket.CLOSED) return res();
+          ws.addEventListener("close", () => res(), { once: true });
+          ws.close();
+        });
+      }
+    };
+
+    ws.addEventListener("error", (err) => reject(err));
+    ws.addEventListener("message", (evt) => {
+      const raw = String(evt.data);
+      if (raw === "2") {
+        ws.send("3");
+      } else if (raw.startsWith("0")) {
+        ws.send("40");
+      } else if (raw.startsWith("40")) {
+        resolve(client);
+      } else if (raw.startsWith("42")) {
+        const parsed = JSON.parse(raw.slice(2));
+        dispatch(parsed[0], parsed[1]);
+      }
+    });
+  });
+}
+
+describe("Socket.io real-time security & messaging", () => {
+  let baseUrl = "";
+  const dataDir = path.join(__dirname, "..", "data");
+  const trackedFiles = ["messages.json", "statuses.json", "calls.json", "users.json", "groups.json", "keys.json"];
+  const backups = new Map();
+
+  before(async () => {
+    for (const f of trackedFiles) {
+      const fullPath = path.join(dataDir, f);
+      backups.set(f, fs.existsSync(fullPath) ? fs.readFileSync(fullPath, "utf8") : null);
+    }
+    await new Promise((resolve) => {
+      server.listen(0, "127.0.0.1", () => {
+        const addr = server.address();
+        baseUrl = `http://127.0.0.1:${addr.port}`;
+        resolve();
+      });
+    });
+  });
+
+  after(async () => {
+    await new Promise((resolve) => io.close(() => resolve()));
+    for (const [f, content] of backups.entries()) {
+      const fullPath = path.join(dataDir, f);
+      if (content === null) {
+        if (fs.existsSync(fullPath)) fs.unlinkSync(fullPath);
+      } else {
+        fs.writeFileSync(fullPath, content, "utf8");
+      }
+    }
+  });
+
+  it("rejects unauthenticated messages and sender spoofing", async () => {
+    const sock = await createSocketClient(baseUrl);
+    const errPromise = sock.waitFor("error");
+    sock.emit("send-message", { id: "msg-unauth", chatId: "bot-alice", sender: "user-1", type: "text", text: "hi" });
+    const unauthErr = await errPromise;
+    assert.match(unauthErr.message, /Authentication required/i);
+
+    const joinRoster = sock.waitFor("roster-update");
+    sock.emit("user-join", { userId: "user-sock-a", username: "AliceTest" });
+    await joinRoster;
+
+    const spoofPromise = sock.waitFor("error");
+    sock.emit("send-message", { id: "msg-spoof", chatId: "bot-alice", sender: "user-other", type: "text", text: "hi" });
+    const spoofErr = await spoofPromise;
+    assert.match(spoofErr.message, /Sender identity mismatch/i);
+
+    await sock.close();
+  });
+
+  it("enforces E2EE when both peers share public keys and delivers encrypted messages", async () => {
+    const alice = await createSocketClient(baseUrl);
+    const bob = await createSocketClient(baseUrl);
+
+    const aliceJoined = alice.waitFor("roster-update");
+    alice.emit("user-join", { userId: "user-e2ee-a", username: "Alice" });
+    await aliceJoined;
+
+    const bobJoined = bob.waitFor("roster-update");
+    bob.emit("user-join", { userId: "user-e2ee-b", username: "Bob" });
+    await bobJoined;
+
+    const bobKeyNotice = bob.waitFor("public-key-update");
+    alice.emit("share-public-key", { userId: "user-e2ee-a", publicKey: { kty: "RSA", n: "abc", e: "AQAB" } });
+    await bobKeyNotice;
+
+    const aliceKeyNotice = alice.waitFor("public-key-update");
+    bob.emit("share-public-key", { userId: "user-e2ee-b", publicKey: { kty: "RSA", n: "def", e: "AQAB" } });
+    await aliceKeyNotice;
+
+    const unencryptedErrPromise = alice.waitFor("error");
+    alice.emit("send-message", {
+      id: "msg-plain-block",
+      chatId: "user-e2ee-b",
+      sender: "user-e2ee-a",
+      type: "text",
+      text: "plaintext",
+      isUnencrypted: true
+    });
+    const unencryptedErr = await unencryptedErrPromise;
+    assert.match(unencryptedErr.message, /End-to-end encryption is required/i);
+
+    const bobReceive = bob.waitFor("receive-message");
+    alice.emit("send-message", {
+      id: "msg-enc-ok",
+      chatId: "user-e2ee-b",
+      sender: "user-e2ee-a",
+      type: "text",
+      text: "base64ciphertext",
+      encryptedKey: "encKey",
+      senderEncryptedKey: "senderEncKey",
+      iv: "iv123",
+      isUnencrypted: false
+    });
+    const delivered = await bobReceive;
+    assert.equal(delivered.id, "msg-enc-ok");
+    assert.equal(delivered.isUnencrypted, false);
+
+    await alice.close();
+    await bob.close();
+  });
+
+  it("enforces group membership and stamps status author identity", async () => {
+    const member = await createSocketClient(baseUrl);
+    const outsider = await createSocketClient(baseUrl);
+
+    const mJoin = member.waitFor("roster-update");
+    member.emit("user-join", { userId: "user-grp-1", username: "Member" });
+    await mJoin;
+
+    const oJoin = outsider.waitFor("roster-update");
+    outsider.emit("user-join", { userId: "user-grp-out", username: "Outsider" });
+    await oJoin;
+
+    const groupCreatedPromise = member.waitFor("group-created");
+    member.emit("create-group", { groupName: "Core Team", members: ["user-grp-1"] });
+    const createdGroup = await groupCreatedPromise;
+    assert.equal(createdGroup.name, "Core Team");
+
+    const deniedPromise = outsider.waitFor("error");
+    outsider.emit("send-message", {
+      id: "msg-grp-deny",
+      chatId: createdGroup.id,
+      sender: "user-grp-out",
+      type: "text",
+      text: "sneak in",
+      isUnencrypted: true
+    });
+    const deniedErr = await deniedPromise;
+    assert.match(deniedErr.message, /not a member of this group/i);
+
+    const statusBroadcastPromise = outsider.waitFor("status-broadcast");
+    member.emit("post-status", {
+      id: "status-test-1",
+      botId: "bot-alice",
+      type: "text",
+      text: "Status update!"
+    });
+    const statuses = await statusBroadcastPromise;
+    const posted = statuses.find(s => s.id === "status-test-1");
+    assert.ok(posted);
+    assert.equal(posted.botId, "user-grp-1");
+
+    await member.close();
+    await outsider.close();
   });
 });
