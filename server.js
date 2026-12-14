@@ -173,6 +173,77 @@ function isPlainObject(val) {
   return Boolean(val) && typeof val === "object" && !Array.isArray(val);
 }
 
+function isSafeId(val, maxLen = 64) {
+  return typeof val === "string" && val.length > 0 && val.length <= maxLen && /^[a-zA-Z0-9_-]+$/.test(val);
+}
+
+function buildCleanMessage(msg, senderUserId) {
+  if (!isPlainObject(msg)) return { error: "Invalid payload format." };
+  if (!isSafeId(msg.id, 64)) return { error: "Invalid message identifier." };
+  if (typeof msg.chatId !== "string" || !msg.chatId.trim() || msg.chatId.length > 50) {
+    return { error: "Invalid chat identifier." };
+  }
+  if (typeof msg.sender !== "string" || msg.sender !== senderUserId || msg.sender.length > 50) {
+    return { error: "Security error: Sender identity mismatch." };
+  }
+  if (!["text", "image", "doc", "location", "voice", "deleted"].includes(msg.type)) {
+    return { error: "Invalid message type." };
+  }
+  if (typeof msg.text !== "string") {
+    return { error: "Message payload text must be a string." };
+  }
+  if (msg.size !== undefined && (typeof msg.size !== "number" || !Number.isFinite(msg.size) || msg.size < 0 || msg.size > 15 * 1024 * 1024)) {
+    return { error: "File exceeds maximum upload size (15MB)." };
+  }
+
+  const isUnencrypted = msg.isUnencrypted !== false;
+  if (!isUnencrypted) {
+    if (typeof msg.iv !== "string" || !msg.iv || typeof msg.encryptedKey !== "string" || !msg.encryptedKey) {
+      return { error: "Encrypted message missing required key or IV metadata." };
+    }
+    if (msg.senderEncryptedKey !== undefined && msg.senderEncryptedKey !== null && typeof msg.senderEncryptedKey !== "string") {
+      return { error: "Invalid sender encrypted key metadata." };
+    }
+  }
+
+  const cleanMsg = {
+    id: msg.id,
+    chatId: msg.chatId,
+    sender: senderUserId,
+    text: isUnencrypted ? sanitizeHTMLInput(msg.text) : msg.text,
+    timestamp: Date.now(),
+    type: msg.type,
+    status: "sent",
+    isUnencrypted
+  };
+
+  if (!isUnencrypted) {
+    cleanMsg.encryptedKey = msg.encryptedKey;
+    if (typeof msg.senderEncryptedKey === "string") {
+      cleanMsg.senderEncryptedKey = msg.senderEncryptedKey;
+    }
+    cleanMsg.iv = msg.iv;
+  }
+
+  if (typeof msg.fileName === "string" && msg.fileName.trim()) {
+    cleanMsg.fileName = sanitizeHTMLInput(path.basename(msg.fileName).replace(/\.\./g, "").slice(0, 120));
+  }
+  if (typeof msg.size === "number") {
+    cleanMsg.size = msg.size;
+  }
+  if (typeof msg.caption === "string" && msg.caption) {
+    cleanMsg.caption = sanitizeHTMLInput(msg.caption.slice(0, 500));
+  }
+  if (typeof msg.latitude === "number" && Number.isFinite(msg.latitude)) {
+    cleanMsg.latitude = msg.latitude;
+  }
+  if (typeof msg.longitude === "number" && Number.isFinite(msg.longitude)) {
+    cleanMsg.longitude = msg.longitude;
+  }
+
+  return { message: cleanMsg };
+}
+
 // Helper to read database JSON files
 function readJSON(file, defaultData = []) {
   try {
@@ -552,7 +623,7 @@ io.on("connection", (socket) => {
     const allMsgs = readJSON(MESSAGES_FILE);
     const groups = readJSON(GROUPS_FILE);
     
-    const myGroups = groups.filter(g => g.members.includes(userId));
+    const myGroups = groups.filter(g => g && Array.isArray(g.members) && g.members.includes(userId));
     const myGroupIds = myGroups.map(g => g.id);
 
     const userMsgs = allMsgs.filter(m => 
@@ -637,76 +708,55 @@ io.on("connection", (socket) => {
       return socket.emit("error", { message: "Rate limit exceeded (Max 5 messages/sec). Please slow down." });
     }
 
-    // Layer 14: Socket Event Payload Schema Validation
-    if (!msg || typeof msg !== "object") {
-      return socket.emit("error", { message: "Invalid payload format." });
+    // Layer 14, 16, 21: Strict message payload validation, sanitization, and clean record construction
+    const built = buildCleanMessage(msg, senderClient.userId);
+    if (built.error) {
+      return socket.emit("error", { message: built.error });
     }
-    if (!msg.id || typeof msg.id !== "string" || msg.id.length > 50) return;
-    if (!msg.chatId || typeof msg.chatId !== "string" || msg.chatId.length > 50) return;
-    if (!msg.sender || typeof msg.sender !== "string" || msg.sender.length > 50) return;
-    if (msg.sender !== senderClient.userId) {
-      return socket.emit("error", { message: "Security error: Sender identity mismatch." });
-    }
-    if (!msg.type || !["text", "image", "doc", "location", "voice", "deleted"].includes(msg.type)) return;
-
-    // Validate size if doc or image (Max 15MB upload)
-    if (msg.size && (typeof msg.size !== "number" || msg.size > 15 * 1024 * 1024)) {
-      return socket.emit("error", { message: "File exceeds maximum upload size (15MB)." });
-    }
-
-    // Layer 21: Directory Traversal Prevention
-    if (msg.fileName && typeof msg.fileName === "string") {
-      msg.fileName = path.basename(msg.fileName).replace(/\.\./g, "");
-    }
-
-    // Layer 16: Event Sanitization (Prevent stored HTML injection)
-    if (msg.isUnencrypted && msg.text && typeof msg.text === "string") {
-      msg.text = sanitizeHTMLInput(msg.text);
-    }
+    const cleanMsg = built.message;
 
     // Layer 27: Enforce Server E2EE Protocol for human-to-human direct chats
-    const isHumanRecipient = !BOTS.some(b => b.id === msg.chatId) && !msg.chatId.startsWith("group-");
-    if (isHumanRecipient && msg.isUnencrypted !== false) {
+    const isHumanRecipient = !BOTS.some(b => b.id === cleanMsg.chatId) && !cleanMsg.chatId.startsWith("group-");
+    if (isHumanRecipient && cleanMsg.isUnencrypted !== false) {
       const keysRegistry = readJSON(KEYS_FILE, {});
-      const hasSenderKey = keysRegistry[msg.sender];
-      const hasRecipientKey = keysRegistry[msg.chatId];
+      const hasSenderKey = keysRegistry[cleanMsg.sender];
+      const hasRecipientKey = keysRegistry[cleanMsg.chatId];
       if (hasSenderKey && hasRecipientKey) {
         return socket.emit("error", { message: "Security error: End-to-end encryption is required for this chat." });
       }
     }
 
-    const recipientId = msg.chatId;
+    const recipientId = cleanMsg.chatId;
     const groups = readJSON(GROUPS_FILE);
-    const targetGroup = groups.find(g => g.id === recipientId);
+    const targetGroup = groups.find(g => g && g.id === recipientId && Array.isArray(g.members));
 
     if (recipientId.startsWith("group-") && (!targetGroup || !targetGroup.members.includes(senderClient.userId))) {
       return socket.emit("error", { message: "Access denied: You are not a member of this group." });
     }
 
     const allMsgs = readJSON(MESSAGES_FILE);
-    msg.timestamp = Date.now();
-    allMsgs.push(msg);
+    allMsgs.push(cleanMsg);
     writeJSON(MESSAGES_FILE, allMsgs);
 
     if (targetGroup) {
       targetGroup.members.forEach(memberId => {
-        if (memberId !== msg.sender) {
-          emitToUser(memberId, "receive-message", msg);
+        if (memberId !== cleanMsg.sender) {
+          emitToUser(memberId, "receive-message", cleanMsg);
         }
       });
     } else {
-      if (emitToUser(recipientId, "receive-message", msg)) {
-        socket.emit("message-delivery-feedback", { id: msg.id, status: "read" });
+      if (emitToUser(recipientId, "receive-message", cleanMsg)) {
+        socket.emit("message-delivery-feedback", { id: cleanMsg.id, status: "read" });
       } else {
         const isBot = BOTS.some(b => b.id === recipientId);
         if (isBot) {
           setTimeout(() => {
             socket.emit("bot-typing-status", { botId: recipientId, typing: true });
             setTimeout(() => {
-              const botReplyText = generateBotResponse(recipientId, msg.text || "");
+              const botReplyText = generateBotResponse(recipientId, cleanMsg.text || "");
               const botMsg = {
                 id: "msg-bot-" + Date.now(),
-                chatId: msg.sender,
+                chatId: cleanMsg.sender,
                 sender: recipientId,
                 text: botReplyText,
                 timestamp: Date.now(),
@@ -738,7 +788,7 @@ io.on("connection", (socket) => {
 
     const safeText = sanitizeHTMLInput(typeof text === "string" ? text : "");
     const groups = readJSON(GROUPS_FILE);
-    const targetGroup = groups.find(g => g.id === chatId);
+    const targetGroup = groups.find(g => g && g.id === chatId && Array.isArray(g.members));
 
     if (targetGroup) {
       if (!targetGroup.members.includes(senderClient.userId)) return;
@@ -759,7 +809,7 @@ io.on("connection", (socket) => {
     if (typeof chatId !== "string") return;
 
     const groups = readJSON(GROUPS_FILE);
-    const targetGroup = groups.find(g => g.id === chatId);
+    const targetGroup = groups.find(g => g && g.id === chatId && Array.isArray(g.members));
 
     if (targetGroup) {
       if (!targetGroup.members.includes(senderClient.userId)) return;
@@ -786,7 +836,7 @@ io.on("connection", (socket) => {
 
     const msg = allMsgs[msgIdx];
     const groups = readJSON(GROUPS_FILE);
-    const msgGroup = groups.find(g => g.id === msg.chatId);
+    const msgGroup = groups.find(g => g && g.id === msg.chatId && Array.isArray(g.members));
     const isParticipant = msg.sender === senderClient.userId ||
       msg.chatId === senderClient.userId ||
       (msgGroup && msgGroup.members.includes(senderClient.userId));
@@ -873,7 +923,7 @@ io.on("connection", (socket) => {
     if (sender.sharePresence === false) return;
 
     const groups = readJSON(GROUPS_FILE);
-    const targetGroup = groups.find(g => g.id === recipientId);
+    const targetGroup = groups.find(g => g && g.id === recipientId && Array.isArray(g.members));
 
     if (targetGroup) {
       if (!targetGroup.members.includes(sender.userId)) return;
@@ -1103,6 +1153,8 @@ module.exports = {
   io,
   sanitizeHTMLInput,
   isPlainObject,
+  isSafeId,
+  buildCleanMessage,
   generateBotResponse,
   getAllowedOrigins
 };

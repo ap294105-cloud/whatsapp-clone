@@ -2428,24 +2428,26 @@ function renderMessagesList() {
         </div>
       `;
     } else if (msg.type === "voice") {
+      const safeMsgId = escapeHTML(String(msg.id || ""));
       bubbleContent = `
         <div class="voice-message-row">
-          <button class="voice-play-btn" id="voice-play-${msg.id}">
-            <svg viewBox="0 0 24 24" width="18" height="18" class="icon-play" id="icon-play-${msg.id}"><path fill="currentColor" d="M8 5v14l11-7z"/></svg>
+          <button class="voice-play-btn" id="voice-play-${safeMsgId}">
+            <svg viewBox="0 0 24 24" width="18" height="18" class="icon-play" id="icon-play-${safeMsgId}"><path fill="currentColor" d="M8 5v14l11-7z"/></svg>
           </button>
           <div class="voice-waveform-timeline">
-            <div class="voice-waveform-fill" id="waveform-fill-${msg.id}"></div>
+            <div class="voice-waveform-fill" id="waveform-fill-${safeMsgId}"></div>
           </div>
           <span class="voice-duration">Voice Note</span>
         </div>
       `;
     }
+    const safeMsgId = escapeHTML(String(msg.id || ""));
 
     const timeStr = new Date(msg.timestamp).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hour12: true });
 
     if (msg.type === "deleted") {
       wrapper.innerHTML = `
-        <div class="message-bubble deleted" id="bubble-${msg.id}">
+        <div class="message-bubble deleted" id="bubble-${safeMsgId}">
           <div class="message-text">🚫 This message was deleted</div>
           <div class="message-meta">
             <span class="message-time">${timeStr}</span>
@@ -2474,12 +2476,12 @@ function renderMessagesList() {
       : "";
 
     const isStarred = state.starredMessages[msg.id];
-    const starBadge = `<span class="star-toggle-trigger" data-id="${msg.id}" style="cursor:pointer; font-size:12px; margin-left:6px; color:${isStarred ? '#f1c40f' : 'rgba(255,255,255,0.15)'};" title="Star message">${isStarred ? '★' : '☆'}</span>`;
+    const starBadge = `<span class="star-toggle-trigger" data-id="${safeMsgId}" style="cursor:pointer; font-size:12px; margin-left:6px; color:${isStarred ? '#f1c40f' : 'rgba(255,255,255,0.15)'};" title="Star message">${isStarred ? '★' : '☆'}</span>`;
 
     // Dropdown Action Menu HTML template
     const dropdownHtml = `
-      <div class="bubble-options-trigger" id="trigger-${msg.id}">▼</div>
-      <div class="bubble-options-dropdown" id="dropdown-${msg.id}" style="display: none;">
+      <div class="bubble-options-trigger" id="trigger-${safeMsgId}">▼</div>
+      <div class="bubble-options-dropdown" id="dropdown-${safeMsgId}" style="display: none;">
         <div class="bubble-dropdown-item pin-action-item">Pin Message</div>
         <div class="bubble-dropdown-item star-action-item">${isStarred ? 'Unstar' : 'Star'} Msg</div>
         <div class="bubble-dropdown-item delete-action-item" style="color: #ea8685;">Delete Msg</div>
@@ -2487,7 +2489,7 @@ function renderMessagesList() {
     `;
 
     wrapper.innerHTML = `
-      <div class="message-bubble" id="bubble-${msg.id}">
+      <div class="message-bubble" id="bubble-${safeMsgId}">
         ${senderNameHeader}
         ${bubbleContent}
         <div class="message-meta">
@@ -2511,8 +2513,8 @@ function renderMessagesList() {
     });
 
     // Options dropdown trigger click event handler
-    const trigger = wrapper.querySelector(`#trigger-${msg.id}`);
-    const dropdown = wrapper.querySelector(`#dropdown-${msg.id}`);
+    const trigger = wrapper.querySelector(".bubble-options-trigger");
+    const dropdown = wrapper.querySelector(".bubble-options-dropdown");
     
     trigger.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -2542,7 +2544,7 @@ function renderMessagesList() {
     });
 
     if (msg.type === "voice") {
-      wrapper.querySelector(`#voice-play-${msg.id}`).addEventListener("click", () => playVoiceNoteBubble(msg.id));
+      wrapper.querySelector(".voice-play-btn").addEventListener("click", () => playVoiceNoteBubble(msg.id));
     }
     if (msg.type === "image") {
       const imgContent = wrapper.querySelector(".message-image-content");

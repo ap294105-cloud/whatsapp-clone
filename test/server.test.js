@@ -5,6 +5,8 @@ const {
   io,
   sanitizeHTMLInput,
   isPlainObject,
+  isSafeId,
+  buildCleanMessage,
   generateBotResponse,
   getAllowedOrigins
 } = require("../server");
@@ -38,6 +40,34 @@ describe("server helpers", () => {
     const origins = getAllowedOrigins();
     assert.ok(origins.some((o) => o.startsWith("http://localhost:")));
     assert.ok(origins.includes("file://"));
+  });
+
+  it("validates safe IDs and builds sanitized message records in buildCleanMessage", () => {
+    assert.equal(isSafeId("msg-123_abc"), true);
+    assert.equal(isSafeId('x"><img src=x>'), false);
+
+    const invalidId = buildCleanMessage({ id: 'bad"><id', chatId: "bot-alice", sender: "user-1", type: "text", text: "hi" }, "user-1");
+    assert.ok(invalidId.error);
+
+    const nonStringText = buildCleanMessage({ id: "msg-1", chatId: "bot-alice", sender: "user-1", type: "text", text: { evil: 1 } }, "user-1");
+    assert.ok(nonStringText.error);
+
+    const missingE2eeMeta = buildCleanMessage({ id: "msg-2", chatId: "user-2", sender: "user-1", type: "text", text: "cipher", isUnencrypted: false }, "user-1");
+    assert.ok(missingE2eeMeta.error);
+
+    const omittedFlag = buildCleanMessage({
+      id: "msg-3",
+      chatId: "bot-alice",
+      sender: "user-1",
+      type: "text",
+      text: "<script>xss</script>",
+      deletedBy: ["user-2"],
+      fileName: "../../secret.txt"
+    }, "user-1");
+    assert.equal(omittedFlag.error, undefined);
+    assert.equal(omittedFlag.message.text, "&lt;script&gt;xss&lt;/script&gt;");
+    assert.equal(omittedFlag.message.deletedBy, undefined);
+    assert.equal(omittedFlag.message.fileName, "secret.txt");
   });
 });
 
