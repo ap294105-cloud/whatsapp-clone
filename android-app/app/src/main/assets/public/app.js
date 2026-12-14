@@ -152,6 +152,9 @@ let state = {
   // Custom Wallpaper map
   customWallpapers: {}, // chatId -> wallpaperName
 
+  // Muted chats map
+  mutedChats: {}, // chatId -> true
+
   // Manually added offline contacts
   addedContacts: [],
 
@@ -194,9 +197,10 @@ document.addEventListener("DOMContentLoaded", () => {
   // Initialize Firebase Auth configuration if defined
   checkAndInitFirebase();
 
-  // Load Starred and Wallpapers collections from LocalStorage
+  // Load Starred, Wallpapers, and Muted collections from LocalStorage
   state.starredMessages = safeParseStorage("wa_clone_starred", {});
   state.customWallpapers = safeParseStorage("wa_clone_wallpapers", {});
+  state.mutedChats = safeParseStorage("wa_clone_muted_chats", {});
   
   const savedPrivacy = safeParseStorage("wa_clone_privacy", null);
   if (savedPrivacy && typeof savedPrivacy === "object") {
@@ -728,7 +732,7 @@ socket.on("roster-update", ({ onlineUsers, bots }) => {
       bio: u.bio || "Hey! I am using WhatsApp Web.",
       status: u.status, 
       unreadCount: prev ? (prev.unreadCount || 0) : 0,
-      muted: prev ? Boolean(prev.muted) : false,
+      muted: prev ? Boolean(prev.muted) : Boolean(state.mutedChats[u.userId]),
       isBot: false,
       isGroup: false
     };
@@ -757,7 +761,7 @@ socket.on("roster-update", ({ onlineUsers, bots }) => {
       bio: b.bio,
       status: b.status,
       unreadCount: prev ? (prev.unreadCount || 0) : 0,
-      muted: prev ? Boolean(prev.muted) : false,
+      muted: prev ? Boolean(prev.muted) : Boolean(state.mutedChats[b.id]),
       isBot: true,
       isGroup: false
     };
@@ -801,7 +805,7 @@ socket.on("history-groups", (groups) => {
       phone: "Group Room",
       bio: "Group conversation",
       unreadCount: prev ? (prev.unreadCount || 0) : 0,
-      muted: prev ? Boolean(prev.muted) : false,
+      muted: prev ? Boolean(prev.muted) : Boolean(state.mutedChats[g.id]),
       isBot: false,
       isGroup: true
     };
@@ -817,7 +821,7 @@ socket.on("group-created", (newGroup) => {
     phone: "Group Room",
     bio: "Group conversation",
     unreadCount: 0,
-    muted: false,
+    muted: Boolean(state.mutedChats[newGroup.id]),
     isBot: false,
     isGroup: true
   };
@@ -851,7 +855,10 @@ socket.on("receive-message", async (msg) => {
   }
 
   renderChatsList();
-  playNotificationSound();
+  const isMuted = Boolean(state.mutedChats[conversationId] || state.bots.find(b => b.id === conversationId)?.muted);
+  if (!isMuted) {
+    playNotificationSound();
+  }
 });
 
 socket.on("message-delivery-feedback", ({ id, status }) => {
@@ -1613,12 +1620,37 @@ function bindDOMEvents() {
 
   document.getElementById("clear-chat-history").addEventListener("click", () => {
     if (confirm("Delete all messages locally in this thread?")) {
-      state.messages = state.messages.filter(m => m.chatId !== state.activeChatId && m.sender !== state.activeChatId);
+      state.messages = state.messages.filter(m => !isMessageInChat(m, state.activeChatId));
       renderMessagesList();
+      renderChatsList();
       closeDetailDrawer();
       showToast("Chat logs cleared.");
     }
   });
+
+  const muteBtn = document.getElementById("toggle-mute-chat");
+  const muteCheckbox = document.getElementById("mute-chat-checkbox");
+  if (muteBtn && muteCheckbox) {
+    const applyMuteState = (muted) => {
+      if (!state.activeChatId) return;
+      const target = state.bots.find(b => b.id === state.activeChatId);
+      if (target) target.muted = muted;
+      if (muted) {
+        state.mutedChats[state.activeChatId] = true;
+      } else {
+        delete state.mutedChats[state.activeChatId];
+      }
+      localStorage.setItem("wa_clone_muted_chats", JSON.stringify(state.mutedChats));
+      showToast(muted ? "Notifications muted for this chat." : "Notifications unmuted for this chat.");
+    };
+    muteCheckbox.addEventListener("change", (e) => applyMuteState(e.target.checked));
+    muteBtn.addEventListener("click", (e) => {
+      if (e.target !== muteCheckbox) {
+        muteCheckbox.checked = !muteCheckbox.checked;
+        applyMuteState(muteCheckbox.checked);
+      }
+    });
+  }
 
   document.getElementById("block-contact-btn").addEventListener("click", () => {
     const bot = state.bots.find(b => b.id === state.activeChatId);
@@ -2379,6 +2411,29 @@ function sanitizeMessageHTML(str) {
   return escapeHTML(str);
 }
 
+function isMessageInChat(msg, chatId) {
+  if (!msg || !chatId) return false;
+  if (typeof chatId === "string" && chatId.startsWith("group-")) {
+    return msg.chatId === chatId;
+  }
+  return (msg.chatId === chatId && msg.sender === state.userProfile.userId) ||
+    (msg.chatId === state.userProfile.userId && msg.sender === chatId) ||
+    (msg.chatId === chatId && msg.sender !== state.userProfile.userId && !(typeof msg.chatId === "string" && msg.chatId.startsWith("group-")));
+}
+
+function highlightSearchText(rawText, query) {
+  const safeHtml = sanitizeMessageHTML(rawText);
+  if (typeof rawText !== "string" || !query) return safeHtml;
+  if (rawText.includes("resync-keys-inline-btn") && rawText.includes("Unable to decrypt")) {
+    return safeHtml;
+  }
+  const regex = new RegExp(`(${escapeRegExp(query)})`, "gi");
+  return rawText
+    .split(regex)
+    .map((part, idx) => (idx % 2 === 1 ? `<span class="search-highlight">${escapeHTML(part)}</span>` : escapeHTML(part)))
+    .join("");
+}
+
 // Render message history viewport
 function renderMessagesList() {
   const container = document.getElementById("chat-messages-container");
@@ -2386,11 +2441,7 @@ function renderMessagesList() {
 
   if (!state.activeChatId) return;
 
-  const chatMsgs = state.messages.filter(m => 
-    (m.chatId === state.activeChatId && m.sender === state.userProfile.userId) || 
-    (m.chatId === state.userProfile.userId && m.sender === state.activeChatId) ||
-    (m.chatId === state.activeChatId) 
-  );
+  const chatMsgs = state.messages.filter(m => isMessageInChat(m, state.activeChatId));
 
   const activeChatObj = state.bots.find(b => b.id === state.activeChatId);
   const isE2EE = activeChatObj && !activeChatObj.isBot && !activeChatObj.isGroup;
@@ -2429,12 +2480,10 @@ function renderMessagesList() {
     let bubbleContent = "";
     
     if (msg.type === "text") {
-      // Layer 30: Sanitize unescaped text content
-      let displayText = sanitizeMessageHTML(msg.text);
-      if (state.searchInChatActive && state.searchInChatQuery) {
-        const regex = new RegExp(`(${escapeRegExp(state.searchInChatQuery)})`, 'gi');
-        displayText = displayText.replace(regex, `<span class="search-highlight">$1</span>`);
-      }
+      // Layer 30: Sanitize unescaped text content and highlight search matches safely
+      const displayText = (state.searchInChatActive && state.searchInChatQuery)
+        ? highlightSearchText(msg.text, state.searchInChatQuery)
+        : sanitizeMessageHTML(msg.text);
       bubbleContent = `<div class="message-text">${displayText}</div>`;
     } else if (msg.type === "image") {
       const safeImgSrc = safeMediaUrl(msg.text);
@@ -3471,11 +3520,7 @@ function generateEmojiGrid(category) {
 
 function performChatSearch() {
   const query = state.searchInChatQuery;
-  const chatMsgs = state.messages.filter(m => 
-    (m.chatId === state.activeChatId && m.sender === state.userProfile.userId) || 
-    (m.chatId === state.userProfile.userId && m.sender === state.activeChatId) ||
-    (m.chatId === state.activeChatId)
-  );
+  const chatMsgs = state.messages.filter(m => isMessageInChat(m, state.activeChatId));
 
   if (!query) {
     state.searchInChatMatches = [];
@@ -3486,7 +3531,7 @@ function performChatSearch() {
 
   state.searchInChatMatches = [];
   chatMsgs.forEach(m => {
-    if (m.type === "text" && m.text.toLowerCase().includes(query)) {
+    if (m.type === "text" && typeof m.text === "string" && m.text.toLowerCase().includes(query)) {
       state.searchInChatMatches.push(m.id);
     }
   });
@@ -3581,16 +3626,12 @@ function openDetailDrawer() {
   document.getElementById("detail-phone").textContent = bot.phone;
   document.getElementById("detail-bio").textContent = bot.bio;
   document.getElementById("detail-avatar").src = safeMediaUrl(bot.avatar, "https://api.dicebear.com/7.x/adventurer/svg?seed=placeholder");
-  document.getElementById("mute-chat-checkbox").checked = bot.muted || false;
+  document.getElementById("mute-chat-checkbox").checked = Boolean(bot.muted || state.mutedChats[state.activeChatId]);
 
   const currentWall = state.customWallpapers[state.activeChatId] || "inherit";
   document.getElementById("chat-wallpaper-select").value = currentWall;
 
-  const imageMsgs = state.messages.filter(m => 
-    ((m.chatId === state.activeChatId && m.sender === state.userProfile.userId) || 
-     (m.chatId === state.userProfile.userId && m.sender === state.activeChatId) ||
-     (m.chatId === state.activeChatId)) && m.type === "image"
-  );
+  const imageMsgs = state.messages.filter(m => isMessageInChat(m, state.activeChatId) && m.type === "image");
   
   const mediaGrid = document.getElementById("shared-media-grid");
   const noMedia = document.getElementById("no-media-text");
@@ -3616,21 +3657,28 @@ function closeDetailDrawer() {
 
 function playNotificationSound() {
   try {
-    const ctx = new (window.AudioContext || window.webkitAudioContext)();
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
+    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+    if (!AudioContextClass) return;
+    if (!audioCtx) {
+      audioCtx = new AudioContextClass();
+    }
+    if (audioCtx.state === "suspended") {
+      audioCtx.resume().catch(() => {});
+    }
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
     osc.type = "sine";
-    osc.frequency.setValueAtTime(587.33, ctx.currentTime);
-    osc.frequency.setValueAtTime(880, ctx.currentTime + 0.1);
+    osc.frequency.setValueAtTime(587.33, audioCtx.currentTime);
+    osc.frequency.setValueAtTime(880, audioCtx.currentTime + 0.1);
     
-    gain.gain.setValueAtTime(0, ctx.currentTime);
-    gain.gain.linearRampToValueAtTime(0.05, ctx.currentTime + 0.05);
-    gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.45);
+    gain.gain.setValueAtTime(0, audioCtx.currentTime);
+    gain.gain.linearRampToValueAtTime(0.05, audioCtx.currentTime + 0.05);
+    gain.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + 0.45);
     
     osc.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(audioCtx.destination);
     osc.start();
-    osc.stop(ctx.currentTime + 0.5);
+    osc.stop(audioCtx.currentTime + 0.5);
   } catch (err) {}
 }
 
