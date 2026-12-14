@@ -7,6 +7,7 @@ const {
   isPlainObject,
   isSafeId,
   buildCleanMessage,
+  buildCleanStatus,
   generateBotResponse,
   getAllowedOrigins
 } = require("../server");
@@ -68,6 +69,26 @@ describe("server helpers", () => {
     assert.equal(omittedFlag.message.text, "&lt;script&gt;xss&lt;/script&gt;");
     assert.equal(omittedFlag.message.deletedBy, undefined);
     assert.equal(omittedFlag.message.fileName, "secret.txt");
+  });
+
+  it("enforces status author ownership and sanitizes CSS/caption in buildCleanStatus", () => {
+    const spoofed = buildCleanStatus({
+      id: 'bad"><id',
+      botId: "bot-alice",
+      type: "text",
+      text: "<b>Hello</b>",
+      background: "url(javascript:alert(1))",
+      extraAdmin: true
+    }, "user-real");
+    assert.equal(spoofed.error, undefined);
+    assert.equal(spoofed.status.botId, "user-real");
+    assert.equal(spoofed.status.text, "&lt;b&gt;Hello&lt;/b&gt;");
+    assert.equal(spoofed.status.background, "#7158e2");
+    assert.equal(spoofed.status.extraAdmin, undefined);
+    assert.ok(spoofed.status.id.startsWith("status-user-real-"));
+
+    const badImg = buildCleanStatus({ type: "image", image: "javascript:alert(1)" }, "user-real");
+    assert.ok(badImg.error);
   });
 });
 

@@ -1788,7 +1788,7 @@ function bindDOMEvents() {
     const textVal = input.value.trim();
     if (textVal && state.activeStatusGroup) {
       const targetId = state.activeStatusGroup.botId;
-      if (targetId === "user") {
+      if (targetId === "user" || targetId === state.userProfile.userId) {
         showToast("You cannot reply to your own status.");
         return;
       }
@@ -2125,7 +2125,7 @@ function renderStatusesList() {
 
   uniqueAuthors.forEach(authorId => {
     let author = state.bots.find(b => b.id === authorId);
-    if (authorId === "user") {
+    if (authorId === "user" || authorId === state.userProfile.userId) {
       author = { name: "My Status (You)", avatar: state.userProfile.avatar };
     }
     if (!author) return;
@@ -3285,7 +3285,7 @@ function stopRingingSynth() {
 // ==========================================
 function openStatusViewer(botId) {
   let author = state.bots.find(b => b.id === botId);
-  if (botId === "user") {
+  if (botId === "user" || botId === state.userProfile.userId) {
     author = { name: "My Status (You)", avatar: state.userProfile.avatar };
   }
   const botStatuses = state.statuses.filter(s => s.botId === botId);
@@ -3298,7 +3298,7 @@ function openStatusViewer(botId) {
   };
 
   document.getElementById("status-viewer-name").textContent = author.name;
-  document.getElementById("status-viewer-avatar").src = author.avatar;
+  document.getElementById("status-viewer-avatar").src = safeMediaUrl(author.avatar, "https://api.dicebear.com/7.x/adventurer/svg?seed=placeholder");
   document.getElementById("status-viewer").style.display = "flex";
 
   renderStatusSlide();
