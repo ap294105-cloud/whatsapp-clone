@@ -664,6 +664,16 @@
       }
     });
 
+    function escapeHTML(str) {
+      if (typeof str !== "string") return "";
+      return str
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+    }
+
     // Send click
     function sendOfflineMessage() {
       const text = offlineInput.value.trim();
@@ -671,6 +681,7 @@
       
       offlineInput.value = "";
       const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      const safeText = escapeHTML(text);
 
       // Create message element
       const msgDiv = document.createElement("div");
@@ -679,17 +690,17 @@
       if (isOnline) {
         // Direct Send
         msgDiv.innerHTML = `
-          <div class="msg-content">${text}</div>
+          <div class="msg-content">${safeText}</div>
           <span class="msg-time">${time} <span class="ticks">✓✓</span></span>
         `;
         offlineMessages.appendChild(msgDiv);
         scrollChat(offlineMessages);
       } else {
         // Add to offline outbox queue
-        const msgId = "msg-" + Date.now();
+        const msgId = `msg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
         msgDiv.id = msgId;
         msgDiv.innerHTML = `
-          <div class="msg-content">${text}</div>
+          <div class="msg-content">${safeText}</div>
           <span class="msg-time">${time} <span class="ticks pending">🕒</span></span>
         `;
         offlineMessages.appendChild(msgDiv);
@@ -708,7 +719,7 @@
     });
 
     function updateQueueDisplay() {
-      queueSizeBadge.innerText = `${outboxQueue.length} Messages`;
+      queueSizeBadge.innerText = `${outboxQueue.length} ${outboxQueue.length === 1 ? "Message" : "Messages"}`;
       if (outboxQueue.length === 0) {
         queueItemsContainer.innerHTML = '<div class="empty-queue-msg">Outbox queue is currently empty.</div>';
       } else {
@@ -716,8 +727,9 @@
         outboxQueue.forEach((item, index) => {
           const div = document.createElement("div");
           div.className = "queue-item";
+          const preview = item.text.length > 15 ? `${item.text.substring(0, 15)}...` : item.text;
           div.innerHTML = `
-            <span>#${index+1}: "${item.text.substring(0, 15)}..."</span>
+            <span>#${index+1}: "${escapeHTML(preview)}"</span>
             <span class="badge badge-sec">Queued</span>
           `;
           queueItemsContainer.appendChild(div);
@@ -873,9 +885,9 @@
         }
       }
       
-      // Greetings check
+      // Greetings check (word boundary so words like "history" do not match "hi")
       const greetingsList = ["hi", "hello", "hey", "morning", "yo"];
-      if (greetingsList.some(g => textClean.startsWith(g) || textClean === g)) {
+      if (greetingsList.some(g => textClean === g || textClean.startsWith(g + " ") || textClean.startsWith(g + ",") || textClean.startsWith(g + "!"))) {
         return engine.greetings[Math.floor(Math.random() * engine.greetings.length)];
       }
 
@@ -895,7 +907,7 @@
       const userDiv = document.createElement("div");
       userDiv.className = "message msg-out";
       userDiv.innerHTML = `
-        <div class="msg-content">${text}</div>
+        <div class="msg-content">${escapeHTML(text)}</div>
         <span class="msg-time">${time} <span class="ticks">✓✓</span></span>
       `;
       botChatMessages.appendChild(userDiv);
@@ -907,7 +919,7 @@
         const botDiv = document.createElement("div");
         botDiv.className = "message msg-in";
         botDiv.innerHTML = `
-          <div class="msg-content">${botReply}</div>
+          <div class="msg-content">${escapeHTML(botReply)}</div>
           <span class="msg-time">${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
         `;
         botChatMessages.appendChild(botDiv);
