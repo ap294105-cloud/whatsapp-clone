@@ -186,6 +186,28 @@ function isSafeId(val, maxLen = 64) {
   return typeof val === "string" && val.length > 0 && val.length <= maxLen && /^[a-zA-Z0-9_-]+$/.test(val);
 }
 
+function sanitizeAvatarUrl(url, fallback = "") {
+  if (typeof url !== "string") return fallback;
+  const trimmed = url.trim();
+  if (!trimmed) return fallback;
+  const isHttp = /^https?:\/\/[^\s<>"']+$/i.test(trimmed) && trimmed.length <= 512;
+  const isDataImg = /^data:image\/(png|jpeg|jpg|gif|webp);base64,[a-zA-Z0-9+/=]+$/i.test(trimmed) && trimmed.length <= 1024 * 1024;
+  return (isHttp || isDataImg) ? trimmed : fallback;
+}
+
+function normalizePrivacySettings(privacy) {
+  const allowedVisibility = new Set(["everyone", "contacts", "nobody"]);
+  const allowedDisappearing = new Set(["off", "24h", "7d", "90d"]);
+  const src = isPlainObject(privacy) ? privacy : {};
+  return {
+    lastSeen: allowedVisibility.has(src.lastSeen) ? src.lastSeen : "everyone",
+    profilePhoto: allowedVisibility.has(src.profilePhoto) ? src.profilePhoto : "everyone",
+    about: allowedVisibility.has(src.about) ? src.about : "everyone",
+    readReceipts: typeof src.readReceipts === "boolean" ? src.readReceipts : true,
+    disappearing: allowedDisappearing.has(src.disappearing) ? src.disappearing : "off"
+  };
+}
+
 function buildCleanMessage(msg, senderUserId) {
   if (!isPlainObject(msg)) return { error: "Invalid payload format." };
   if (!isSafeId(msg.id, 64)) return { error: "Invalid message identifier." };
@@ -427,7 +449,7 @@ app.post("/api/profile", (req, res) => {
 
   phone = sanitizeHTMLInput(phone.trim());
   name = sanitizeHTMLInput(name.trim());
-  avatar = typeof avatar === "string" ? sanitizeHTMLInput(avatar.trim()) : "";
+  avatar = sanitizeAvatarUrl(avatar, "");
   bio = typeof bio === "string" ? sanitizeHTMLInput(bio.trim().slice(0, 200)) : "";
   userId = typeof userId === "string" ? sanitizeHTMLInput(userId.trim().slice(0, 50)) : "";
 
@@ -645,18 +667,19 @@ io.on("connection", (socket) => {
       }
     }
 
-    // Layer 16: Sanitize join info
+    // Layer 16: Sanitize join info and normalize privacy config
     const cleanUsername = sanitizeHTMLInput(username);
-    const cleanBio = sanitizeHTMLInput(bio || "Hey there! I am using WhatsApp.");
-    const cleanAvatar = sanitizeHTMLInput(avatar || "");
+    const cleanBio = sanitizeHTMLInput(typeof bio === "string" && bio.trim() ? bio.slice(0, 200) : "Hey there! I am using WhatsApp.");
+    const cleanAvatar = sanitizeAvatarUrl(avatar, "");
+    const cleanPrivacy = normalizePrivacySettings(privacy);
 
     connectedClients[socket.id] = { 
       username: cleanUsername, 
       avatar: cleanAvatar, 
       bio: cleanBio, 
       userId, 
-      sharePresence: privacy ? privacy.lastSeen !== "nobody" : true, 
-      privacy: privacy || { lastSeen: "everyone", profilePhoto: "everyone", about: "everyone", readReceipts: true, disappearing: "off" },
+      sharePresence: cleanPrivacy.lastSeen !== "nobody", 
+      privacy: cleanPrivacy,
       socketId: socket.id 
     };
     
@@ -718,15 +741,16 @@ io.on("connection", (socket) => {
   socket.on("privacy-update", (privacyObj) => {
     if (!isPlainObject(privacyObj)) return;
     if (connectedClients[socket.id]) {
-      connectedClients[socket.id].privacy = privacyObj;
-      connectedClients[socket.id].sharePresence = privacyObj.lastSeen !== "nobody";
+      const normalized = normalizePrivacySettings(privacyObj);
+      connectedClients[socket.id].privacy = normalized;
+      connectedClients[socket.id].sharePresence = normalized.lastSeen !== "nobody";
       
       // Save privacy config to server's registered user database
       const userId = connectedClients[socket.id].userId;
       const users = readJSON(USERS_FILE);
       const userIdx = users.findIndex(u => u.userId === userId);
       if (userIdx >= 0) {
-        users[userIdx].privacy = privacyObj;
+        users[userIdx].privacy = normalized;
         writeJSON(USERS_FILE, users);
       }
       
@@ -1215,6 +1239,8 @@ module.exports = {
   sanitizeHTMLInput,
   isPlainObject,
   isSafeId,
+  sanitizeAvatarUrl,
+  normalizePrivacySettings,
   buildCleanMessage,
   buildCleanStatus,
   generateBotResponse,
