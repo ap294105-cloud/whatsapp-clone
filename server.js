@@ -244,6 +244,41 @@ function buildCleanMessage(msg, senderUserId) {
   return { message: cleanMsg };
 }
 
+function buildCleanStatus(statusObj, senderUserId) {
+  if (!isPlainObject(statusObj)) return { error: "Invalid status payload." };
+  if (statusObj.type !== "text" && statusObj.type !== "image") {
+    return { error: "Invalid status type." };
+  }
+
+  const cleanStatus = {
+    id: isSafeId(statusObj.id, 64) ? statusObj.id : `status-${senderUserId}-${Date.now()}`,
+    botId: senderUserId,
+    type: statusObj.type,
+    text: typeof statusObj.text === "string" ? sanitizeHTMLInput(statusObj.text.slice(0, 500)) : "",
+    timestamp: Date.now()
+  };
+
+  if (statusObj.type === "image") {
+    if (typeof statusObj.image !== "string") {
+      return { error: "Status image is required." };
+    }
+    if (statusObj.image.length > 10 * 1024 * 1024) {
+      return { error: "Status image size limit exceeded (Max 10MB)." };
+    }
+    const isSafeImage = /^data:image\/(png|jpeg|jpg|gif|webp);base64,/i.test(statusObj.image) || /^https:\/\//i.test(statusObj.image);
+    if (!isSafeImage) {
+      return { error: "Invalid status image format." };
+    }
+    cleanStatus.image = statusObj.image;
+  } else {
+    const bg = typeof statusObj.background === "string" ? statusObj.background.trim() : "";
+    const isSafeBg = /^(#[0-9a-fA-F]{3,8}|linear-gradient\([0-9a-zA-Z#%,.\s-]+\))$/.test(bg);
+    cleanStatus.background = isSafeBg ? bg : "#7158e2";
+  }
+
+  return { status: cleanStatus };
+}
+
 // Helper to read database JSON files
 function readJSON(file, defaultData = []) {
   try {
@@ -784,13 +819,18 @@ io.on("connection", (socket) => {
     const senderClient = connectedClients[socket.id];
     if (!senderClient) return;
     const { chatId, msgId, text } = payload;
-    if (typeof chatId !== "string" || typeof msgId !== "string") return;
+    if (typeof chatId !== "string" || !chatId.trim() || chatId.length > 50 || !isSafeId(msgId, 64)) return;
 
-    const safeText = sanitizeHTMLInput(typeof text === "string" ? text : "");
+    const safeText = sanitizeHTMLInput(typeof text === "string" ? text.slice(0, 500) : "");
     const groups = readJSON(GROUPS_FILE);
     const targetGroup = groups.find(g => g && g.id === chatId && Array.isArray(g.members));
 
-    if (targetGroup) {
+    if (chatId.startsWith("group-")) {
+      if (!targetGroup || !targetGroup.members.includes(senderClient.userId)) return;
+      targetGroup.members.forEach(memberId => {
+        emitToUser(memberId, "message-pinned-broadcast", { chatId, msgId, text: safeText });
+      });
+    } else if (targetGroup) {
       if (!targetGroup.members.includes(senderClient.userId)) return;
       targetGroup.members.forEach(memberId => {
         emitToUser(memberId, "message-pinned-broadcast", { chatId, msgId, text: safeText });
@@ -806,12 +846,17 @@ io.on("connection", (socket) => {
     const senderClient = connectedClients[socket.id];
     if (!senderClient) return;
     const { chatId } = payload;
-    if (typeof chatId !== "string") return;
+    if (typeof chatId !== "string" || !chatId.trim() || chatId.length > 50) return;
 
     const groups = readJSON(GROUPS_FILE);
     const targetGroup = groups.find(g => g && g.id === chatId && Array.isArray(g.members));
 
-    if (targetGroup) {
+    if (chatId.startsWith("group-")) {
+      if (!targetGroup || !targetGroup.members.includes(senderClient.userId)) return;
+      targetGroup.members.forEach(memberId => {
+        emitToUser(memberId, "message-unpinned-broadcast", { chatId });
+      });
+    } else if (targetGroup) {
       if (!targetGroup.members.includes(senderClient.userId)) return;
       targetGroup.members.forEach(memberId => {
         emitToUser(memberId, "message-unpinned-broadcast", { chatId });
@@ -949,9 +994,10 @@ io.on("connection", (socket) => {
   socket.on("call-dial", (payload) => {
     if (!isPlainObject(payload)) return;
     const { recipientId, callType } = payload;
-    if (typeof recipientId !== "string") return;
+    if (typeof recipientId !== "string" || !recipientId.trim() || recipientId.length > 50) return;
+    if (callType !== "voice" && callType !== "video") return;
     const caller = connectedClients[socket.id];
-    if (!caller) return;
+    if (!caller || recipientId === caller.userId) return;
 
     const delivered = emitToUser(recipientId, "call-incoming-alert", {
       callerId: caller.userId,
@@ -971,15 +1017,19 @@ io.on("connection", (socket) => {
 
   socket.on("call-hangup", (payload) => {
     if (!isPlainObject(payload)) return;
+    const sender = connectedClients[socket.id];
+    if (!sender) return;
     const { recipientId } = payload;
-    if (typeof recipientId !== "string") return;
+    if (typeof recipientId !== "string" || !recipientId.trim() || recipientId.length > 50) return;
     emitToUser(recipientId, "call-hangup-alert");
   });
 
   socket.on("call-accept", (payload) => {
     if (!isPlainObject(payload)) return;
+    const sender = connectedClients[socket.id];
+    if (!sender) return;
     const { callerId } = payload;
-    if (typeof callerId !== "string") return;
+    if (typeof callerId !== "string" || !callerId.trim() || callerId.length > 50) return;
     emitToUser(callerId, "call-connection-established");
   });
 
@@ -1040,34 +1090,15 @@ io.on("connection", (socket) => {
 
   socket.on("post-status", (statusObj) => {
     const senderClient = connectedClients[socket.id];
-    if (!senderClient || !isPlainObject(statusObj)) return;
-    if (statusObj.type !== "text" && statusObj.type !== "image") return;
+    if (!senderClient) return;
 
-    // Validate image URL/data URI and size limit (Layer 14)
-    if (statusObj.type === "image") {
-      if (typeof statusObj.image !== "string") return;
-      if (statusObj.image.length > 10 * 1024 * 1024) {
-        return socket.emit("error", { message: "Status image size limit exceeded (Max 10MB)." });
-      }
-      const isSafeImage = /^data:image\/(png|jpeg|jpg|gif|webp);base64,/i.test(statusObj.image) || /^https:\/\//i.test(statusObj.image);
-      if (!isSafeImage) {
-        return socket.emit("error", { message: "Invalid status image format." });
-      }
-    }
-
-    // Layer 16: Sanitize text caption/content and guard CSS background
-    if (statusObj.text && typeof statusObj.text === "string") {
-      statusObj.text = sanitizeHTMLInput(statusObj.text.slice(0, 500));
-    }
-    if (statusObj.background && typeof statusObj.background === "string") {
-      const bg = statusObj.background.trim();
-      const isSafeBg = /^(#[0-9a-fA-F]{3,8}|linear-gradient\([0-9a-zA-Z#%,.\s-]+\))$/.test(bg);
-      statusObj.background = isSafeBg ? bg : "#7158e2";
+    const built = buildCleanStatus(statusObj, senderClient.userId);
+    if (built.error) {
+      return socket.emit("error", { message: built.error });
     }
 
     let allStatuses = readJSON(STATUSES_FILE);
-    statusObj.timestamp = Date.now();
-    allStatuses.push(statusObj);
+    allStatuses.push(built.status);
     
     // Auto-expiry: filter statuses older than 24 hours
     const cutoffTime = Date.now() - (24 * 60 * 60 * 1000);
@@ -1155,6 +1186,7 @@ module.exports = {
   isPlainObject,
   isSafeId,
   buildCleanMessage,
+  buildCleanStatus,
   generateBotResponse,
   getAllowedOrigins
 };
