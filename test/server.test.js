@@ -194,4 +194,27 @@ describe("REST API integration", () => {
     assert.equal(forbiddenRes.status, 403);
     delete process.env.ADMIN_RESET_TOKEN;
   });
+
+  it("returns JSON errors for malformed JSON bodies, CORS rejections, and unknown /api routes", async () => {
+    const notFoundRes = await fetch(`${baseUrl}/api/does-not-exist`);
+    assert.equal(notFoundRes.status, 404);
+    const notFoundBody = await notFoundRes.json();
+    assert.equal(notFoundBody.success, false);
+
+    const badJsonRes = await fetch(`${baseUrl}/api/profile`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{bad-json"
+    });
+    assert.equal(badJsonRes.status, 400);
+    const badJsonBody = await badJsonRes.json();
+    assert.equal(badJsonBody.success, false);
+
+    const corsRes = await fetch(`${baseUrl}/api/health`, {
+      headers: { Origin: "https://evil.example.com" }
+    });
+    assert.equal(corsRes.status, 403);
+    const corsBody = await corsRes.json();
+    assert.equal(corsBody.success, false);
+  });
 });

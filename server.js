@@ -25,6 +25,7 @@ function getAllowedOrigins() {
   const defaults = [
     `http://localhost:${PORT}`,
     `http://127.0.0.1:${PORT}`,
+    `http://10.0.2.2:${PORT}`,
     "http://10.0.2.2:3000",
     "file://"
   ];
@@ -85,6 +86,14 @@ const BOTS = [
 
 function reportExpressSetup() {
   const serverApp = reportExpressSetupCore();
+
+  const trustProxyRaw = process.env.TRUST_PROXY;
+  if (trustProxyRaw !== undefined && trustProxyRaw !== "" && trustProxyRaw !== "false" && trustProxyRaw !== "0") {
+    const hops = Number(trustProxyRaw);
+    serverApp.set("trust proxy", Number.isInteger(hops) && hops > 0 ? hops : 1);
+  } else if (process.env.NODE_ENV === "production" && trustProxyRaw !== "false" && trustProxyRaw !== "0") {
+    serverApp.set("trust proxy", 1);
+  }
   
   // Layer 8: Disable Express fingerprinting header
   serverApp.disable("x-powered-by");
@@ -1158,6 +1167,27 @@ app.get("/api/health", (req, res) => {
     uptimeSeconds: Math.floor(process.uptime()),
     activeConnections: Object.keys(connectedClients).length
   });
+});
+
+// Return JSON for unknown /api/* routes instead of HTML 404 pages
+app.use("/api", (req, res) => {
+  res.status(404).json({ success: false, error: "API endpoint not found." });
+});
+
+// Return JSON errors for malformed JSON, payload limit, or CORS rejections
+app.use((err, req, res, next) => {
+  if (!err) return next();
+  if (err.type === "entity.parse.failed") {
+    return res.status(400).json({ success: false, error: "Invalid JSON payload." });
+  }
+  if (err.type === "entity.too.large") {
+    return res.status(413).json({ success: false, error: "Request payload too large." });
+  }
+  if (err.message === "Origin not allowed by CORS policy") {
+    return res.status(403).json({ success: false, error: err.message });
+  }
+  console.error("Unhandled Express error:", err);
+  return res.status(err.status || 500).json({ success: false, error: "Internal server error." });
 });
 
 function gracefulShutdown(signal) {
