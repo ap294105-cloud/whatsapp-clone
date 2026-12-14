@@ -6,6 +6,8 @@ const {
   sanitizeHTMLInput,
   isPlainObject,
   isSafeId,
+  sanitizeAvatarUrl,
+  normalizePrivacySettings,
   buildCleanMessage,
   buildCleanStatus,
   generateBotResponse,
@@ -89,6 +91,27 @@ describe("server helpers", () => {
 
     const badImg = buildCleanStatus({ type: "image", image: "javascript:alert(1)" }, "user-real");
     assert.ok(badImg.error);
+  });
+
+  it("rejects unsafe avatar schemes and normalizes privacy settings", () => {
+    assert.equal(sanitizeAvatarUrl("javascript:alert(1)"), "");
+    assert.equal(sanitizeAvatarUrl("https://api.dicebear.com/7.x/adventurer/svg?seed=Alice"), "https://api.dicebear.com/7.x/adventurer/svg?seed=Alice");
+
+    const normalized = normalizePrivacySettings({
+      lastSeen: "nobody",
+      profilePhoto: "invalid",
+      about: "contacts",
+      readReceipts: false,
+      disappearing: "99y",
+      extraProp: "drop"
+    });
+    assert.deepEqual(normalized, {
+      lastSeen: "nobody",
+      profilePhoto: "everyone",
+      about: "contacts",
+      readReceipts: false,
+      disappearing: "off"
+    });
   });
 });
 
